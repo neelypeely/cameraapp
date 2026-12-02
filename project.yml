@@ -1,0 +1,17 @@
+name: CameraApp
+options:
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  CameraApp:
+    type: application
+    platform: iOS
+    sources:
+      - CameraApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.neel.cameraapp
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "The camera is used to coach your framing."
+        SWIFT_VERSION: "5.0"
