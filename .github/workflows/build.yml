@@ -1,0 +1,29 @@
+name: Build iOS app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build unsigned app
+        run: >
+          xcodebuild -project CameraApp.xcodeproj -scheme CameraApp
+          -sdk iphoneos -configuration Release -derivedDataPath build
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          build
+      - name: Package as .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/CameraApp.app Payload/
+          zip -r CameraApp.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CameraApp-ipa
+          path: CameraApp.ipa
