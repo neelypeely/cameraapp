@@ -17,11 +17,9 @@ struct ContentView: View {
                     .foregroundStyle(Color.white.opacity(0.7))
             } else {
                 VStack(spacing: 0) {
-                    megapixelBar
                     previewArea
-                    Spacer(minLength: 0)
-                    zoomBar
                     bottomBar
+                        .frame(maxHeight: .infinity)
                 }
             }
         }
@@ -35,36 +33,21 @@ struct ContentView: View {
         }
     }
 
-    private var megapixelBar: some View {
-        HStack(spacing: 8) {
-            ForEach(camera.megapixelOptions, id: \.self) { value in
-                let selected = camera.selectedMegapixels == value
-                Button {
-                    camera.setMegapixels(value)
-                } label: {
-                    Text("\(value)MP")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.8))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(selected ? Color.white : Color.white.opacity(0.12))
-                        )
-                }
-            }
-        }
-        .frame(height: 44)
-    }
-
     private var previewArea: some View {
         CameraPreview(session: camera.session)
             .aspectRatio(3.0 / 4.0, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .fill(Color.white.opacity(flash ? 0.8 : 0))
                     .allowsHitTesting(false)
             )
+            .overlay(alignment: .top) {
+                megapixelPicker.padding(.top, 14)
+            }
+            .overlay(alignment: .bottom) {
+                zoomPicker.padding(.bottom, 14)
+            }
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
@@ -76,8 +59,30 @@ struct ContentView: View {
             )
     }
 
-    private var zoomBar: some View {
-        HStack(spacing: 10) {
+    private var megapixelPicker: some View {
+        HStack(spacing: 4) {
+            ForEach(camera.megapixelOptions, id: \.self) { value in
+                let selected = camera.selectedMegapixels == value
+                Button {
+                    camera.setMegapixels(value)
+                } label: {
+                    Text("\(value)MP")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(selected ? Color.yellow : Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(Capsule().fill(selected ? Color.white.opacity(0.2) : Color.clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .glassEffect(.regular, in: Capsule())
+    }
+
+    private var zoomPicker: some View {
+        HStack(spacing: 4) {
             ForEach(camera.zoomOptions, id: \.self) { option in
                 let selected = abs(camera.displayZoom - option) < 0.05
                 Button {
@@ -85,13 +90,16 @@ struct ContentView: View {
                 } label: {
                     Text(String(format: "%g", option) + "x")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.8))
-                        .frame(width: 44, height: 32)
-                        .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.12)))
+                        .foregroundStyle(selected ? Color.yellow : Color.white)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(selected ? Color.white.opacity(0.2) : Color.clear))
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(.bottom, 20)
+        .padding(4)
+        .glassEffect(.regular, in: Capsule())
     }
 
     private var bottomBar: some View {
@@ -103,7 +111,6 @@ struct ContentView: View {
             Color.clear.frame(width: 56, height: 56)
         }
         .padding(.horizontal, 32)
-        .padding(.bottom, 24)
     }
 
     private var thumbnailButton: some View {
@@ -120,9 +127,9 @@ struct ContentView: View {
                 }
             }
             .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(Color.white.opacity(0.3), lineWidth: 1)
             )
         }

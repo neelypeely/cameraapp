@@ -31,11 +31,13 @@ struct PhotoViewer: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(Color.white.opacity(0.15)))
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
             .padding(16)
         }
         .onAppear {

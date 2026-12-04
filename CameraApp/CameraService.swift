@@ -13,12 +13,16 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "camera.session.queue")
-    private var device: AVCaptureDevice?
+    private var virtualCamera: AVCaptureDevice?
+    private var mainCamera: AVCaptureDevice?
+    private var activeDevice: AVCaptureDevice?
+    private var activeInput: AVCaptureDeviceInput?
     private var isConfigured = false
     private var zoomMultiplier: Double = 1
     private var minDisplayZoom: Double = 1
     private var maxDisplayZoom: Double = 1
-    private var dimensionsByMegapixels: [Int: CMVideoDimensions] = [:]
+    private var virtualSizes: [Int: CMVideoDimensions] = [:]
+    private var mainSizes: [Int: CMVideoDimensions] = [:]
     private var chosenMegapixels = 12
 
     func start() {
@@ -44,12 +48,11 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
     }
 
-    private static func bestBackCamera() -> AVCaptureDevice? {
+    private static func bestVirtualCamera() -> AVCaptureDevice? {
         let types: [AVCaptureDevice.DeviceType] = [
             .builtInTripleCamera,
             .builtInDualWideCamera,
-            .builtInDualCamera,
-            .builtInWideAngleCamera
+            .builtInDualCamera
         ]
         for type in types {
             if let camera = AVCaptureDevice.default(type, for: .video, position: .back) {
@@ -59,9 +62,35 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         return nil
     }
 
+    private static func megapixels(of dims: CMVideoDimensions) -> Int {
+        Int(Double(Int(dims.width) * Int(dims.height)) / 1_000_000)
+    }
+
+    private static func isFourThree(_ dims: CMVideoDimensions) -> Bool {
+        Int(dims.width) * 3 == Int(dims.height) * 4
+    }
+
+    private static func sizes(from list: [CMVideoDimensions]) -> [Int: CMVideoDimensions] {
+        var map: [Int: CMVideoDimensions] = [:]
+        for dims in list where isFourThree(dims) {
+            let mp = megapixels(of: dims)
+            if mp == 12 || mp == 48 { map[mp] = dims }
+        }
+        return map
+    }
+
+    private func dimensions(for megapixels: Int, on camera: AVCaptureDevice) -> CMVideoDimensions? {
+        camera.activeFormat.supportedMaxPhotoDimensions.first {
+            Self.isFourThree($0) && Self.megapixels(of: $0) == megapixels
+        }
+    }
+
     private func configure() {
-        guard let camera = Self.bestBackCamera(),
-              let input = try? AVCaptureDeviceInput(device: camera) else { return }
+        let virtual = Self.bestVirtualCamera()
+        let main = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+
+        guard let first = virtual ?? main,
+              let input = try? AVCaptureDeviceInput(device: first) else { return }
 
         session.beginConfiguration()
         session.sessionPreset = .photo
@@ -75,44 +104,94 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         session.addOutput(photoOutput)
         session.commitConfiguration()
 
-        device = camera
+        virtualCamera = virtual
+        mainCamera = main
+        activeDevice = first
+        activeInput = input
         isConfigured = true
-        readCapabilities(of: camera)
+
+        if let virtual {
+            virtualSizes = Self.sizes(from: virtual.activeFormat.supportedMaxPhotoDimensions)
+        }
+        if let main {
+            mainSizes = Self.sizes(from: main.formats.flatMap { $0.supportedMaxPhotoDimensions })
+        }
+
+        let options = Set(virtualSizes.keys).union(mainSizes.keys).sorted()
+        chosenMegapixels = options.contains(12) ? 12 : (options.first ?? 12)
+
+        refreshForActiveDevice()
+
+        let chosen = chosenMegapixels
+        DispatchQueue.main.async {
+            self.megapixelOptions = options
+            self.selectedMegapixels = chosen
+        }
     }
 
-    private func readCapabilities(of camera: AVCaptureDevice) {
-        let supported = camera.activeFormat.supportedMaxPhotoDimensions
+    private func switchDevice(toMain: Bool) {
+        guard let target = toMain ? mainCamera : virtualCamera,
+              let current = activeDevice,
+              target !== current,
+              let newInput = try? AVCaptureDeviceInput(device: target) else { return }
 
-        var map: [Int: CMVideoDimensions] = [:]
-        for dims in supported {
-            let megapixels = Int(Double(Int(dims.width) * Int(dims.height)) / 1_000_000)
-            if megapixels >= 8 { map[megapixels] = dims }
-        }
-        dimensionsByMegapixels = map
-
-        if let biggest = supported.max(by: {
-            Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
-        }) {
-            photoOutput.maxPhotoDimensions = biggest
+        if let safe = dimensions(for: 12, on: current) {
+            photoOutput.maxPhotoDimensions = safe
         }
 
-        let megapixelList = map.keys.sorted()
-        let defaultMegapixels = megapixelList.contains(12) ? 12 : (megapixelList.first ?? 12)
-        chosenMegapixels = defaultMegapixels
+        let oldInput = activeInput
+        session.beginConfiguration()
+        if let oldInput { session.removeInput(oldInput) }
+        if session.canAddInput(newInput) {
+            session.addInput(newInput)
+            activeInput = newInput
+            activeDevice = target
+        } else if let oldInput {
+            session.addInput(oldInput)
+        }
+        session.commitConfiguration()
+    }
 
+    private func refreshForActiveDevice() {
+        guard let camera = activeDevice else { return }
+
+        if dimensions(for: chosenMegapixels, on: camera) == nil {
+            chosenMegapixels = 12
+            DispatchQueue.main.async { self.selectedMegapixels = 12 }
+        }
+
+        if let dims = dimensions(for: chosenMegapixels, on: camera) {
+            photoOutput.maxPhotoDimensions = dims
+        }
+
+        configureZoom(for: camera, lockToOneX: chosenMegapixels > 12)
+    }
+
+    private func configureZoom(for camera: AVCaptureDevice, lockToOneX: Bool) {
         let hasUltraWide = camera.constituentDevices.contains {
             $0.deviceType == .builtInUltraWideCamera
         }
         let switches = camera.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
         let multiplier = hasUltraWide ? (switches.first ?? 1) : 1
-        let minZoom = camera.minAvailableVideoZoomFactor / multiplier
-        let maxZoom = min(camera.maxAvailableVideoZoomFactor / multiplier, 10)
+        let extraSwitches = hasUltraWide ? Array(switches.dropFirst()) : switches
 
-        var options: Set<Double> = [1]
-        if hasUltraWide { options.insert(0.5) }
-        for factor in switches.dropFirst() { options.insert((factor / multiplier).rounded()) }
-        if maxZoom >= 2 { options.insert(2) }
-        let zoomList = options.filter { $0 >= minZoom - 0.01 && $0 <= maxZoom + 0.01 }.sorted()
+        var minZoom = camera.minAvailableVideoZoomFactor / multiplier
+        var maxZoom = min(camera.maxAvailableVideoZoomFactor / multiplier, 10)
+        var zoomList: [Double]
+
+        if lockToOneX {
+            minZoom = 1
+            maxZoom = 1
+            zoomList = [1]
+        } else {
+            var options: Set<Double> = [1]
+            if hasUltraWide { options.insert(0.5) }
+            for factor in extraSwitches { options.insert((factor / multiplier).rounded()) }
+            if maxZoom >= 2 { options.insert(2) }
+            let low = minZoom
+            let high = maxZoom
+            zoomList = options.filter { $0 >= low - 0.01 && $0 <= high + 0.01 }.sorted()
+        }
 
         do {
             try camera.lockForConfiguration()
@@ -120,14 +199,15 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             camera.unlockForConfiguration()
         } catch {}
 
+        let finalMin = minZoom
+        let finalMax = maxZoom
+        let finalList = zoomList
         DispatchQueue.main.async {
             self.zoomMultiplier = multiplier
-            self.minDisplayZoom = minZoom
-            self.maxDisplayZoom = maxZoom
-            self.zoomOptions = zoomList
+            self.minDisplayZoom = finalMin
+            self.maxDisplayZoom = finalMax
+            self.zoomOptions = finalList
             self.displayZoom = 1
-            self.megapixelOptions = megapixelList
-            self.selectedMegapixels = defaultMegapixels
         }
     }
 
@@ -137,7 +217,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         let factor = target * zoomMultiplier
 
         sessionQueue.async {
-            guard let device = self.device else { return }
+            guard let device = self.activeDevice else { return }
             do {
                 try device.lockForConfiguration()
                 if animated {
@@ -153,11 +233,18 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
     func setMegapixels(_ value: Int) {
         selectedMegapixels = value
-        sessionQueue.async { self.chosenMegapixels = value }
+        sessionQueue.async {
+            self.chosenMegapixels = value
+            let needsMain = self.virtualCamera == nil || self.virtualSizes[value] == nil
+            self.switchDevice(toMain: needsMain)
+            self.refreshForActiveDevice()
+        }
     }
 
     func capturePhoto() {
         sessionQueue.async {
+            guard let camera = self.activeDevice else { return }
+
             let settings: AVCapturePhotoSettings
             if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
                 settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
@@ -165,7 +252,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 settings = AVCapturePhotoSettings()
             }
 
-            if let dims = self.dimensionsByMegapixels[self.chosenMegapixels] {
+            if let dims = self.dimensions(for: self.chosenMegapixels, on: camera) {
                 settings.maxPhotoDimensions = dims
             }
 
