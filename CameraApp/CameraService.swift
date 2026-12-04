@@ -24,6 +24,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var virtualSizes: [Int: CMVideoDimensions] = [:]
     private var mainSizes: [Int: CMVideoDimensions] = [:]
     private var chosenMegapixels = 12
+    private var exposureBias: Float = 0
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -165,6 +166,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
 
         configureZoom(for: camera, lockToOneX: chosenMegapixels > 12)
+        applyExposureBias()
     }
 
     private func configureZoom(for camera: AVCaptureDevice, lockToOneX: Bool) {
@@ -208,6 +210,23 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             self.maxDisplayZoom = finalMax
             self.zoomOptions = finalList
             self.displayZoom = 1
+        }
+    }
+
+    private func applyExposureBias() {
+        guard let device = activeDevice else { return }
+        let clamped = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(clamped, completionHandler: nil)
+            device.unlockForConfiguration()
+        } catch {}
+    }
+
+    func setExposureBias(_ value: Double) {
+        sessionQueue.async {
+            self.exposureBias = Float(value)
+            self.applyExposureBias()
         }
     }
 

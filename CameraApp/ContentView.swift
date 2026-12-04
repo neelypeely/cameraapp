@@ -3,51 +3,113 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var camera = CameraService()
     @StateObject private var library = PhotoLibrary()
+    @AppStorage("showGrid") private var showGrid = false
+    @AppStorage("showLevel") private var showLevel = true
+    @AppStorage("shutterHaptics") private var haptics = true
+    @AppStorage("exposureBias") private var exposureBias = 0.0
     @State private var showViewer = false
+    @State private var showSettings = false
     @State private var flash = false
     @State private var pinchStartZoom: Double?
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            background
 
             if camera.permissionDenied {
                 Text("Camera access is off.\nTurn it on in Settings.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Color.white.opacity(0.7))
             } else {
-                VStack(spacing: 0) {
-                    previewArea
-                    bottomBar
-                        .frame(maxHeight: .infinity)
+                GeometryReader { geo in
+                    let width = geo.size.width - 24
+                    VStack(spacing: 0) {
+                        previewArea
+                            .frame(width: width, height: width * 4 / 3)
+                            .padding(.top, 8)
+                        Spacer(minLength: 0)
+                        bottomBar
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
         .preferredColorScheme(.dark)
         .onAppear {
             camera.start()
+            camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()
+        }
+        .onChange(of: exposureBias) { _, newValue in
+            camera.setExposureBias(newValue)
         }
         .fullScreenCover(isPresented: $showViewer) {
             PhotoViewer(library: library)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .presentationDetents([.medium])
+                .presentationBackground(.ultraThinMaterial)
+        }
+    }
+
+    private var background: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(white: 0.12), Color(white: 0.04)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            if !camera.permissionDenied {
+                CameraPreview(session: camera.session)
+                    .ignoresSafeArea()
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .ignoresSafeArea()
+                Color.black.opacity(0.2).ignoresSafeArea()
+            }
         }
     }
 
     private var previewArea: some View {
         CameraPreview(session: camera.session)
-            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .overlay {
+                if showGrid { GridOverlay().transition(.opacity) }
+            }
+            .overlay {
+                if showLevel { LevelOverlay().transition(.opacity) }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .fill(Color.white.opacity(flash ? 0.8 : 0))
                     .allowsHitTesting(false)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
             .overlay(alignment: .top) {
                 megapixelPicker.padding(.top, 14)
+            }
+            .overlay(alignment: .topLeading) {
+                if abs(exposureBias) > 0.05 {
+                    exposureBadge
+                        .padding(.top, 14)
+                        .padding(.leading, 14)
+                        .transition(.opacity)
+                }
             }
             .overlay(alignment: .bottom) {
                 zoomPicker.padding(.bottom, 14)
             }
+            .animation(.easeInOut(duration: 0.25), value: showGrid)
+            .animation(.easeInOut(duration: 0.25), value: showLevel)
+            .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
@@ -57,6 +119,20 @@ struct ContentView: View {
                     }
                     .onEnded { _ in pinchStartZoom = nil }
             )
+    }
+
+    private var exposureBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "sun.max")
+                .font(.system(size: 11, weight: .semibold))
+            Text(String(format: "%+.1f", exposureBias))
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(Color.yellow)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .glassEffect(.regular, in: Capsule())
     }
 
     private var megapixelPicker: some View {
@@ -108,7 +184,7 @@ struct ContentView: View {
             Spacer()
             shutterButton
             Spacer()
-            Color.clear.frame(width: 56, height: 56)
+            settingsButton
         }
         .padding(.horizontal, 32)
     }
@@ -135,19 +211,39 @@ struct ContentView: View {
         }
     }
 
+    private var settingsButton: some View {
+        Button {
+            showSettings = true
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Color.white)
+                .frame(width: 56, height: 56)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var shutterButton: some View {
         Button {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            withAnimation(.easeOut(duration: 0.08)) { flash = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.easeIn(duration: 0.2)) { flash = false }
-            }
-            camera.capturePhoto()
+            takePhoto()
         } label: {
             ZStack {
                 Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
                 Circle().fill(Color.white).frame(width: 62, height: 62)
             }
         }
+    }
+
+    private func takePhoto() {
+        if haptics {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        withAnimation(.easeOut(duration: 0.08)) { flash = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation(.easeIn(duration: 0.2)) { flash = false }
+        }
+        camera.capturePhoto()
     }
 }
