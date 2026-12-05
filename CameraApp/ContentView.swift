@@ -72,6 +72,10 @@ struct ContentView: View {
         }
     }
 
+    private var menuOpen: Bool {
+        showSettings || showViewer || showLab
+    }
+
     private let topBarHeight: CGFloat = 44
     private let minBottomHeight: CGFloat = 112
 
@@ -116,7 +120,7 @@ struct ContentView: View {
                 if showGrid { GridOverlay().transition(.opacity) }
             }
             .overlay {
-                if showLevel { LevelOverlay().transition(.opacity) }
+                if showLevel && !menuOpen { LevelOverlay().transition(.opacity) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(

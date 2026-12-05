@@ -5,7 +5,7 @@ struct SettingsView: View {
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
-    @AppStorage("aiProvider") private var aiProvider = AIProvider.onDevice.rawValue
+    @AppStorage(AICoach.providerKey) private var aiProvider = AICoach.defaultProvider.rawValue
     @AppStorage("tallPreview") private var tallPreview = true
     @Environment(\.dismiss) private var dismiss
 
@@ -77,6 +77,8 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    CloudQuotaRow()
 
                     Button {
                         onOpenLab()

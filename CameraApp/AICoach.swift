@@ -18,8 +18,8 @@ enum AIProvider: String, CaseIterable, Identifiable {
 
 enum Contestant: String, CaseIterable, Identifiable {
     case rules
-    case onDevice
     case cloud
+    case onDevice
 
     var id: String { rawValue }
 
@@ -203,10 +203,49 @@ struct LabResult {
     var answer: CoachAnswer?
     var error: String?
     var seconds: Double
+    var session: LanguageModelSession?
+}
+
+enum CloudQuotaState {
+    case unavailable
+    case ok
+    case approaching
+    case reached
+
+    var label: String {
+        switch self {
+        case .unavailable: return "Cloud model not available"
+        case .ok: return "Plenty of cloud requests left today"
+        case .approaching: return "Getting close to today's cloud limit"
+        case .reached: return "Today's cloud limit is used up. It resets around midnight."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .unavailable: return "icloud.slash"
+        case .ok: return "checkmark.icloud"
+        case .approaching: return "exclamationmark.icloud"
+        case .reached: return "xmark.icloud"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .unavailable: return Color.white.opacity(0.5)
+        case .ok: return Color.green
+        case .approaching: return Color.orange
+        case .reached: return Color.red
+        }
+    }
 }
 
 enum AICoach {
     static let instructionsKey = "aiInstructionsV2"
+    static let providerKey = "aiModel"
+    static let defaultProvider = AIProvider.cloud
+
+    static let cloudModel = PrivateCloudComputeLanguageModel()
 
     static let defaultInstructions = """
     You are a friendly, expert photography coach. You are shown one photo. Give exactly one change that would most improve its framing.
@@ -231,9 +270,28 @@ enum AICoach {
             if case .available = SystemLanguageModel.default.availability { return nil }
             return "The on-device model isn't available. Check that Apple Intelligence is turned on in Settings."
         case .cloud:
-            if case .available = PrivateCloudComputeLanguageModel().availability { return nil }
-            return "Apple's cloud model isn't available right now."
+            if cloudModel.quotaUsage.isLimitReached {
+                return CloudQuotaState.reached.label
+            }
+            if case .available = cloudModel.availability { return nil }
+            return "Apple's cloud model isn't available right now. Check your internet connection and that Apple Intelligence is on."
         }
+    }
+
+    static func cloudQuota() -> CloudQuotaState {
+        let usage = cloudModel.quotaUsage
+        if usage.isLimitReached { return .reached }
+        if case .belowLimit(let info) = usage.status, info.isApproachingLimit { return .approaching }
+        if case .available = cloudModel.availability { return .ok }
+        return .unavailable
+    }
+
+    static var canRaiseCloudLimit: Bool {
+        cloudModel.quotaUsage.limitIncreaseSuggestion != nil
+    }
+
+    static func showCloudLimitOptions() {
+        cloudModel.quotaUsage.limitIncreaseSuggestion?.show()
     }
 
     static func prepare(_ image: UIImage, maxSide: CGFloat = 1024) -> CGImage? {
@@ -267,16 +325,16 @@ enum AICoach {
 
         let text = prompt(with: facts)
 
-        do {
-            let session: LanguageModelSession
-            switch provider {
-            case .onDevice:
-                session = LanguageModelSession(instructions: instructions)
-            case .cloud:
-                session = LanguageModelSession(model: PrivateCloudComputeLanguageModel(),
-                                               instructions: instructions)
-            }
+        let session: LanguageModelSession
+        switch provider {
+        case .onDevice:
+            session = LanguageModelSession(instructions: instructions)
+        case .cloud:
+            session = LanguageModelSession(model: cloudModel,
+                                           instructions: instructions)
+        }
 
+        do {
             let response = try await session.respond(
                 generating: CompositionAdvice.self,
                 options: GenerationOptions(samplingMode: .greedy)
@@ -287,11 +345,16 @@ enum AICoach {
 
             return LabResult(answer: CoachAnswer(response.content),
                              error: nil,
-                             seconds: Date().timeIntervalSince(start))
+                             seconds: Date().timeIntervalSince(start),
+                             session: session)
         } catch {
+            let message = cloudModel.quotaUsage.isLimitReached && provider == .cloud
+                ? CloudQuotaState.reached.label
+                : error.localizedDescription
             return LabResult(answer: nil,
-                             error: error.localizedDescription,
-                             seconds: Date().timeIntervalSince(start))
+                             error: message,
+                             seconds: Date().timeIntervalSince(start),
+                             session: session)
         }
     }
 }
