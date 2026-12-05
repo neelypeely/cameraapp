@@ -5,10 +5,18 @@ struct SettingsView: View {
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
+    @AppStorage("aiProvider") private var aiProvider = AIProvider.onDevice.rawValue
     @Environment(\.dismiss) private var dismiss
 
     private var exposureLabel: String {
         String(format: "%+.1f EV", exposureBias)
+    }
+
+    private var aiCaption: String {
+        if aiProvider == AIProvider.cloud.rawValue {
+            return "Photos are sent to Apple's Private Cloud Compute for stronger answers."
+        }
+        return "Everything stays on your iPhone."
     }
 
     var body: some View {
@@ -41,6 +49,20 @@ struct SettingsView: View {
                             exposureBias = 0
                         }
                     }
+                }
+                .listRowBackground(Color.white.opacity(0.08))
+
+                Section {
+                    Picker("AI model", selection: $aiProvider) {
+                        ForEach(AIProvider.allCases) { option in
+                            Text(option.title).tag(option.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("AI")
+                } footer: {
+                    Text(aiCaption)
                 }
                 .listRowBackground(Color.white.opacity(0.08))
             }

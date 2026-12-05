@@ -9,6 +9,7 @@ struct ContentView: View {
     @AppStorage("exposureBias") private var exposureBias = 0.0
     @State private var showViewer = false
     @State private var showSettings = false
+    @State private var showLab = false
     @State private var flash = false
     @State private var pinchStartZoom: Double?
 
@@ -22,11 +23,11 @@ struct ContentView: View {
                     .foregroundStyle(Color.white.opacity(0.7))
             } else {
                 GeometryReader { geo in
-                    let width = geo.size.width - 24
+                    let width = geo.size.width
                     VStack(spacing: 0) {
+                        topBar
                         previewArea
                             .frame(width: width, height: width * 4 / 3)
-                            .padding(.top, 8)
                         Spacer(minLength: 0)
                         bottomBar
                         Spacer(minLength: 0)
@@ -49,7 +50,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationBackground(.ultraThinMaterial)
         }
     }
@@ -66,12 +67,27 @@ struct ContentView: View {
             if !camera.permissionDenied {
                 CameraPreview(session: camera.session)
                     .ignoresSafeArea()
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .ignoresSafeArea()
-                Color.black.opacity(0.2).ignoresSafeArea()
+                    .blur(radius: 50)
+                    .opacity(0.45)
+                Color.black.opacity(0.35).ignoresSafeArea()
             }
         }
+    }
+
+    private var topBar: some View {
+        ZStack {
+            megapixelPicker
+
+            HStack {
+                if abs(exposureBias) > 0.05 {
+                    exposureBadge.transition(.opacity)
+                }
+                Spacer()
+            }
+            .padding(.leading, 16)
+        }
+        .frame(height: 48)
+        .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
     }
 
     private var previewArea: some View {
@@ -82,34 +98,22 @@ struct ContentView: View {
             .overlay {
                 if showLevel { LevelOverlay().transition(.opacity) }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(Color.white.opacity(flash ? 0.8 : 0))
                     .allowsHitTesting(false)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .stroke(Color.white.opacity(0.15), lineWidth: 1)
                     .allowsHitTesting(false)
             )
-            .overlay(alignment: .top) {
-                megapixelPicker.padding(.top, 14)
-            }
-            .overlay(alignment: .topLeading) {
-                if abs(exposureBias) > 0.05 {
-                    exposureBadge
-                        .padding(.top, 14)
-                        .padding(.leading, 14)
-                        .transition(.opacity)
-                }
-            }
             .overlay(alignment: .bottom) {
                 zoomPicker.padding(.bottom, 14)
             }
             .animation(.easeInOut(duration: 0.25), value: showGrid)
             .animation(.easeInOut(duration: 0.25), value: showLevel)
-            .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
@@ -212,17 +216,22 @@ struct ContentView: View {
     }
 
     private var settingsButton: some View {
-        Button {
-            showSettings = true
-        } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(Color.white)
-                .frame(width: 56, height: 56)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
+        Image(systemName: "gearshape")
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(Color.white)
+            .frame(width: 56, height: 56)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .contentShape(Circle())
+            .onTapGesture {
+                showSettings = true
+            }
+            .onLongPressGesture(minimumDuration: 0.8) {
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                showLab = true
+            }
+            .fullScreenCover(isPresented: $showLab) {
+                AILabView()
+            }
     }
 
     private var shutterButton: some View {

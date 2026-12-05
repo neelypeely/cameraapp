@@ -9,7 +9,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     @Published var zoomOptions: [Double] = [1]
     @Published var displayZoom: Double = 1
     @Published var megapixelOptions: [Int] = []
-    @Published var selectedMegapixels: Int = 12
+    @Published var selectedMegapixels: Int = 48
 
     private let photoOutput = AVCapturePhotoOutput()
     private let sessionQueue = DispatchQueue(label: "camera.session.queue")
@@ -23,7 +23,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var maxDisplayZoom: Double = 1
     private var virtualSizes: [Int: CMVideoDimensions] = [:]
     private var mainSizes: [Int: CMVideoDimensions] = [:]
-    private var chosenMegapixels = 12
+    private var chosenMegapixels = 48
     private var exposureBias: Float = 0
 
     func start() {
@@ -119,7 +119,18 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
 
         let options = Set(virtualSizes.keys).union(mainSizes.keys).sorted()
-        chosenMegapixels = options.contains(12) ? 12 : (options.first ?? 12)
+
+        if options.contains(48) {
+            chosenMegapixels = 48
+        } else if options.contains(12) {
+            chosenMegapixels = 12
+        } else {
+            chosenMegapixels = options.first ?? 12
+        }
+
+        if virtualSizes[chosenMegapixels] == nil, mainSizes[chosenMegapixels] != nil {
+            switchDevice(toMain: true)
+        }
 
         refreshForActiveDevice()
 
