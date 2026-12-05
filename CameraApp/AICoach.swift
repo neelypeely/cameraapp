@@ -16,28 +16,59 @@ enum AIProvider: String, CaseIterable, Identifiable {
     }
 }
 
+enum Contestant: String, CaseIterable, Identifiable {
+    case rules
+    case onDevice
+    case cloud
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rules: return "Rules (no AI)"
+        case .onDevice: return "On-device model"
+        case .cloud: return "Apple cloud model"
+        }
+    }
+
+    init(_ provider: AIProvider) {
+        switch provider {
+        case .onDevice: self = .onDevice
+        case .cloud: self = .cloud
+        }
+    }
+
+    var provider: AIProvider? {
+        switch self {
+        case .rules: return nil
+        case .onDevice: return .onDevice
+        case .cloud: return .cloud
+        }
+    }
+}
+
 @Generable
 enum CoachMove {
-    case moveLeft
-    case moveRight
-    case moveUp
-    case moveDown
-    case tiltLeft
-    case tiltRight
-    case stepBack
+    case panLeft
+    case panRight
+    case tiltUp
+    case tiltDown
+    case rotateClockwise
+    case rotateCounterclockwise
     case stepCloser
+    case stepBack
     case holdStill
 
     var label: String {
         switch self {
-        case .moveLeft: return "Move left"
-        case .moveRight: return "Move right"
-        case .moveUp: return "Move up"
-        case .moveDown: return "Move down"
-        case .tiltLeft: return "Tilt left"
-        case .tiltRight: return "Tilt right"
-        case .stepBack: return "Step back"
+        case .panLeft: return "Pan left"
+        case .panRight: return "Pan right"
+        case .tiltUp: return "Tilt up"
+        case .tiltDown: return "Tilt down"
+        case .rotateClockwise: return "Rotate clockwise"
+        case .rotateCounterclockwise: return "Rotate counterclockwise"
         case .stepCloser: return "Step closer"
+        case .stepBack: return "Step back"
         case .holdStill: return "Hold still"
         }
     }
@@ -59,33 +90,138 @@ enum CoachAmount {
 }
 
 @Generable
+enum CoachProblem {
+    case noProblem
+    case subjectPlacement
+    case crookedHorizon
+    case tooMuchEmptySpace
+    case subjectCutOff
+    case noHeadroom
+    case edgeClutter
+    case tooDark
+    case tooBright
+    case noClearSubject
+
+    var label: String {
+        switch self {
+        case .noProblem: return "No problem"
+        case .subjectPlacement: return "Subject placement"
+        case .crookedHorizon: return "Crooked horizon"
+        case .tooMuchEmptySpace: return "Too much empty space"
+        case .subjectCutOff: return "Subject cut off"
+        case .noHeadroom: return "No headroom"
+        case .edgeClutter: return "Clutter at the edge"
+        case .tooDark: return "Too dark"
+        case .tooBright: return "Too bright"
+        case .noClearSubject: return "No clear subject"
+        }
+    }
+}
+
+@Generable
+enum CoachTechnique {
+    case ruleOfThirds
+    case centeredSymmetry
+    case leadingLines
+    case negativeSpace
+    case headroom
+    case naturalFrame
+    case fillTheFrame
+    case levelHorizon
+
+    var label: String {
+        switch self {
+        case .ruleOfThirds: return "Rule of thirds"
+        case .centeredSymmetry: return "Centered symmetry"
+        case .leadingLines: return "Leading lines"
+        case .negativeSpace: return "Negative space"
+        case .headroom: return "Headroom"
+        case .naturalFrame: return "Natural frame"
+        case .fillTheFrame: return "Fill the frame"
+        case .levelHorizon: return "Level horizon"
+        }
+    }
+}
+
+@Generable
 struct CompositionAdvice {
-    @Guide(description: "A short label for the main subject, such as person, building, or landscape")
+    @Guide(description: "What you see in the photo, in under 15 words")
+    var observation: String
+
+    @Guide(description: "A short label for the main subject, such as person, dog, building, or sunset")
     var subject: String
 
-    @Guide(description: "The composition idea used, such as rule of thirds, leading lines, symmetry, negative space, headroom, or framing")
-    var technique: String
+    var problem: CoachProblem
+
+    var technique: CoachTechnique
 
     var move: CoachMove
 
     var amount: CoachAmount
 
-    @Guide(description: "One short, friendly sentence explaining the advice")
+    @Guide(description: "One short, friendly sentence explaining why this move helps")
     var reason: String
 }
 
+struct CoachAnswer {
+    var observation: String
+    var subject: String
+    var problem: CoachProblem
+    var technique: CoachTechnique
+    var move: CoachMove
+    var amount: CoachAmount
+    var reason: String
+
+    init(observation: String,
+         subject: String,
+         problem: CoachProblem,
+         technique: CoachTechnique,
+         move: CoachMove,
+         amount: CoachAmount,
+         reason: String) {
+        self.observation = observation
+        self.subject = subject
+        self.problem = problem
+        self.technique = technique
+        self.move = move
+        self.amount = amount
+        self.reason = reason
+    }
+
+    init(_ advice: CompositionAdvice) {
+        self.init(observation: advice.observation,
+                  subject: advice.subject,
+                  problem: advice.problem,
+                  technique: advice.technique,
+                  move: advice.move,
+                  amount: advice.amount,
+                  reason: advice.reason)
+    }
+}
+
 struct LabResult {
-    var advice: CompositionAdvice?
+    var answer: CoachAnswer?
     var error: String?
     var seconds: Double
 }
 
 enum AICoach {
+    static let instructionsKey = "aiInstructionsV2"
+
     static let defaultInstructions = """
-    You are a friendly photography coach. You are shown one photo. Judge its composition and give exactly one suggestion for how the photographer should change the framing. \
-    Directions describe what the photographer does with the camera: moving left means panning the camera to the left, so everything in the frame shifts to the right. \
-    Prefer small adjustments. If the framing is already good, choose hold still. \
-    Name the composition idea you used, such as rule of thirds, leading lines, symmetry, negative space, headroom, or framing. \
+    You are a friendly, expert photography coach. You are shown one photo. Give exactly one change that would most improve its framing.
+
+    Work in order: describe what you see, name the main problem, pick the composition idea that fits, then choose the move.
+
+    Moves describe what the photographer does with the phone:
+    - panLeft or panRight: turn the phone left or right. Turning left makes everything in the frame slide to the right.
+    - tiltUp or tiltDown: point the phone up or down. Tilting up makes everything in the frame slide down.
+    - rotateClockwise or rotateCounterclockwise: turn the phone like a steering wheel to level a crooked horizon.
+    - stepCloser or stepBack: walk toward or away from the subject.
+    - holdStill: the framing already works.
+
+    If the photo already works, choose holdStill and problem noProblem. Do not invent problems. \
+    If measurements are provided, trust them over your own guess about positions and angles. \
     Keep the reason to one short sentence.
     """
 
@@ -114,16 +250,22 @@ enum AICoach {
         return redrawn.cgImage
     }
 
-    static func run(image: UIImage, provider: AIProvider, instructions: String) async -> LabResult {
+    static func prompt(with facts: SceneFacts?) -> String {
+        var text = "Critique the framing of this photo and suggest one move."
+        if let facts {
+            text += "\n\n" + facts.promptText
+        }
+        return text
+    }
+
+    static func run(image: CGImage, facts: SceneFacts?, provider: AIProvider, instructions: String) async -> LabResult {
         let start = Date()
 
-        guard let cgImage = prepare(image) else {
-            return LabResult(advice: nil, error: "Couldn't read that photo.", seconds: 0)
+        if let reason = unavailableReason(for: provider) {
+            return LabResult(answer: nil, error: reason, seconds: 0)
         }
 
-        if let reason = unavailableReason(for: provider) {
-            return LabResult(advice: nil, error: reason, seconds: 0)
-        }
+        let text = prompt(with: facts)
 
         do {
             let session: LanguageModelSession
@@ -139,15 +281,15 @@ enum AICoach {
                 generating: CompositionAdvice.self,
                 options: GenerationOptions(samplingMode: .greedy)
             ) {
-                "Critique the composition of this photo and suggest one move."
-                Attachment(cgImage)
+                text
+                Attachment(image)
             }
 
-            return LabResult(advice: response.content,
+            return LabResult(answer: CoachAnswer(response.content),
                              error: nil,
                              seconds: Date().timeIntervalSince(start))
         } catch {
-            return LabResult(advice: nil,
+            return LabResult(answer: nil,
                              error: error.localizedDescription,
                              seconds: Date().timeIntervalSince(start))
         }

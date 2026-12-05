@@ -6,7 +6,14 @@ struct SettingsView: View {
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
     @AppStorage("aiProvider") private var aiProvider = AIProvider.onDevice.rawValue
+    @AppStorage("tallPreview") private var tallPreview = true
     @Environment(\.dismiss) private var dismiss
+
+    private let onOpenLab: () -> Void
+
+    init(onOpenLab: @escaping () -> Void = {}) {
+        self.onOpenLab = onOpenLab
+    }
 
     private var exposureLabel: String {
         String(format: "%+.1f EV", exposureBias)
@@ -25,6 +32,17 @@ struct SettingsView: View {
                 Section("Guides") {
                     Toggle("Grid", isOn: $showGrid)
                     Toggle("Level", isOn: $showLevel)
+                }
+                .listRowBackground(Color.white.opacity(0.08))
+
+                Section {
+                    Toggle("Taller preview", isOn: $tallPreview)
+                } header: {
+                    Text("Camera view")
+                } footer: {
+                    Text(tallPreview
+                         ? "Fills more of the screen. The preview trims the sides slightly, so photos capture a bit more than you see."
+                         : "Shows exactly what the photo will capture.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
@@ -59,6 +77,19 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    Button {
+                        onOpenLab()
+                    } label: {
+                        HStack {
+                            Label("Open AI Lab", systemImage: "sparkles")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.4))
+                        }
+                    }
+                    .foregroundStyle(Color.white)
                 } header: {
                     Text("AI")
                 } footer: {

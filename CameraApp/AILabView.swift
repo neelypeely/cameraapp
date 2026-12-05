@@ -4,12 +4,18 @@ import PhotosUI
 struct AILabView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("aiProvider") private var providerRaw = AIProvider.onDevice.rawValue
-    @AppStorage("aiInstructions") private var instructions = AICoach.defaultInstructions
+    @AppStorage(AICoach.instructionsKey) private var instructions = AICoach.defaultInstructions
+    @AppStorage("aiSendFacts") private var sendFacts = true
+    @AppStorage("aiShowOverlay") private var showOverlay = true
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var image: UIImage?
-    @State private var results: [AIProvider: LabResult] = [:]
-    @State private var running: Set<AIProvider> = []
+    @State private var prepared: CGImage?
+    @State private var facts: SceneFacts?
+    @State private var analyzing = false
+    @State private var loadError: String?
+    @State private var results: [Contestant: LabResult] = [:]
+    @State private var running: Set<Contestant> = []
 
     private var provider: Binding<AIProvider> {
         Binding(
@@ -23,13 +29,13 @@ struct AILabView: View {
     }
 
     private var canRun: Bool {
-        image != nil && running.isEmpty
+        prepared != nil && facts != nil && running.isEmpty
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             LinearGradient(
-                colors: [Color(white: 0.12), Color(white: 0.04)],
+                colors: [Color(white: 0.14), Color(white: 0.07)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -37,13 +43,19 @@ struct AILabView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("AI Lab")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .padding(.top, 64)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("AI Lab")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(Color.white)
+                        Text("Pick a photo. Rules, the on-device model and the cloud model each suggest one move.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color.white.opacity(0.6))
+                    }
+                    .padding(.top, 64)
 
                     photoArea
-                    providerPicker
+                    factsSection
+                    optionsSection
                     instructionsEditor
                     runButtons
                     resultsSection
@@ -82,9 +94,14 @@ struct AILabView: View {
                 if let image {
                     Image(uiImage: image)
                         .resizable()
-                        .scaledToFit()
+                        .aspectRatio(contentMode: .fit)
+                        .overlay {
+                            if showOverlay, let facts {
+                                FactsOverlay(facts: facts)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
-                        .frame(maxHeight: 320)
+                        .frame(maxHeight: 360)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.on.rectangle")
@@ -103,27 +120,66 @@ struct AILabView: View {
         .buttonStyle(.plain)
     }
 
-    private var providerPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Model")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.6))
+    @ViewBuilder
+    private var factsSection: some View {
+        if analyzing {
+            HStack(spacing: 10) {
+                ProgressView().tint(.white)
+                Text("Measuring the photo…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.white.opacity(0.7))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else if let loadError {
+            Text(loadError)
+                .font(.system(size: 14))
+                .foregroundStyle(Color.white.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else if let facts {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionLabel("What Vision measured")
+                factRow("Subject", subjectText(facts))
+                factRow("Faces", "\(facts.faceBoxes.count)")
+                factRow("Horizon", horizonText(facts))
+                factRow("Brightness", "\(SceneFacts.fmt(facts.brightness))  ·  black \(SceneFacts.percent(facts.shadowClipping))  ·  white \(SceneFacts.percent(facts.highlightClipping))")
+                if let score = facts.qualityScore {
+                    factRow("Quality score", "\(SceneFacts.fmt(score)) (−1 to 1)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
 
+    private var optionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("Model")
             Picker("Model", selection: provider) {
                 ForEach(AIProvider.allCases) { option in
                     Text(option.title).tag(option)
                 }
             }
             .pickerStyle(.segmented)
+
+            Toggle("Give models Vision's measurements", isOn: $sendFacts)
+                .font(.system(size: 15))
+                .tint(Color.yellow)
+            Toggle("Show boxes and horizon on photo", isOn: $showOverlay)
+                .font(.system(size: 15))
+                .tint(Color.yellow)
         }
+        .foregroundStyle(Color.white)
     }
 
     private var instructionsEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Instructions")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.6))
+                sectionLabel("Instructions")
                 Spacer()
                 if instructions != AICoach.defaultInstructions {
                     Button("Reset") {
@@ -138,7 +194,7 @@ struct AILabView: View {
                 .scrollContentBackground(.hidden)
                 .font(.system(size: 14))
                 .foregroundStyle(Color.white.opacity(0.9))
-                .frame(height: 150)
+                .frame(height: 180)
                 .padding(10)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
@@ -147,10 +203,10 @@ struct AILabView: View {
     private var runButtons: some View {
         HStack(spacing: 12) {
             actionButton(title: "Run \(currentProvider.title)", filled: true) {
-                run([currentProvider])
+                run([.rules, Contestant(currentProvider)])
             }
-            actionButton(title: "Compare both", filled: false) {
-                run(AIProvider.allCases)
+            actionButton(title: "Compare all", filled: false) {
+                run(Contestant.allCases)
             }
         }
     }
@@ -172,9 +228,9 @@ struct AILabView: View {
 
     private var resultsSection: some View {
         VStack(spacing: 12) {
-            ForEach(AIProvider.allCases) { option in
+            ForEach(Contestant.allCases) { option in
                 if results[option] != nil || running.contains(option) {
-                    ResultCard(provider: option,
+                    ResultCard(contestant: option,
                                result: results[option],
                                isRunning: running.contains(option))
                 }
@@ -182,48 +238,159 @@ struct AILabView: View {
         }
     }
 
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.6))
+    }
+
+    private func factRow(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .foregroundStyle(Color.white.opacity(0.6))
+                .frame(width: 104, alignment: .leading)
+            Text(value)
+                .foregroundStyle(Color.white.opacity(0.9))
+                .monospacedDigit()
+        }
+        .font(.system(size: 14))
+    }
+
+    private func subjectText(_ facts: SceneFacts) -> String {
+        guard let box = facts.mainSubject else { return "none found" }
+        return "x \(SceneFacts.fmt(Double(box.midX))), y \(SceneFacts.fmt(Double(box.midY))), \(SceneFacts.percent(Double(box.width * box.height))) of frame"
+    }
+
+    private func horizonText(_ facts: SceneFacts) -> String {
+        guard let tilt = facts.horizonDegrees else { return "none found" }
+        if abs(tilt) < 0.5 { return "level" }
+        return String(format: "%.1f° ", abs(tilt)) + (tilt > 0 ? "rising right" : "rising left")
+    }
+
     private func loadPicked(_ item: PhotosPickerItem?) {
         guard let item else { return }
+        results = [:]
+        facts = nil
+        prepared = nil
+        loadError = nil
+        analyzing = true
         Task {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let loaded = UIImage(data: data) {
-                image = loaded
-                results = [:]
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let loaded = UIImage(data: data),
+                  let cgImage = AICoach.prepare(loaded) else {
+                analyzing = false
+                loadError = "Couldn't read that photo. Try another one."
+                return
             }
+            image = loaded
+            let measured = await Task.detached(priority: .userInitiated) {
+                SceneAnalyzer.analyze(cgImage)
+            }.value
+            prepared = cgImage
+            facts = measured
+            analyzing = false
         }
     }
 
-    private func run(_ providers: [AIProvider]) {
-        guard let image, running.isEmpty else { return }
+    private func run(_ contestants: [Contestant]) {
+        guard let prepared, let facts, running.isEmpty else { return }
         results = [:]
         let text = instructions
+        let factsForModel: SceneFacts? = sendFacts ? facts : nil
         Task {
-            for option in providers {
-                running.insert(option)
-                let result = await AICoach.run(image: image, provider: option, instructions: text)
-                results[option] = result
-                running.remove(option)
+            for contestant in contestants {
+                running.insert(contestant)
+                let result: LabResult
+                if let provider = contestant.provider {
+                    result = await AICoach.run(image: prepared,
+                                               facts: factsForModel,
+                                               provider: provider,
+                                               instructions: text)
+                } else {
+                    let start = Date()
+                    let answer = CompositionRules.advise(facts)
+                    result = LabResult(answer: answer, error: nil, seconds: Date().timeIntervalSince(start))
+                }
+                results[contestant] = result
+                running.remove(contestant)
             }
         }
     }
 }
 
+private struct FactsOverlay: View {
+    let facts: SceneFacts
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+
+            ZStack(alignment: .topLeading) {
+                Path { path in
+                    for i in 1...2 {
+                        let x = w * CGFloat(i) / 3
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: h))
+                        let y = h * CGFloat(i) / 3
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: w, y: y))
+                    }
+                }
+                .stroke(Color.white.opacity(0.3), lineWidth: 0.5)
+
+                ForEach(Array(facts.otherSubjects.enumerated()), id: \.offset) { _, box in
+                    boxShape(box, in: geo.size)
+                        .stroke(Color.white.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+
+                if let main = facts.mainSubject {
+                    boxShape(main, in: geo.size)
+                        .stroke(Color.yellow, lineWidth: 2)
+                }
+
+                ForEach(Array(facts.faceBoxes.enumerated()), id: \.offset) { _, box in
+                    boxShape(box, in: geo.size)
+                        .stroke(Color.white, lineWidth: 1.5)
+                }
+
+                if let tilt = facts.horizonDegrees {
+                    Capsule()
+                        .fill(Color.cyan)
+                        .frame(width: w * 0.8, height: 2)
+                        .rotationEffect(.degrees(-tilt))
+                        .position(x: w / 2, y: h / 2)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func boxShape(_ box: CGRect, in size: CGSize) -> Path {
+        Path(roundedRect: CGRect(x: box.minX * size.width,
+                                 y: box.minY * size.height,
+                                 width: box.width * size.width,
+                                 height: box.height * size.height),
+             cornerRadius: 6)
+    }
+}
+
 private struct ResultCard: View {
-    let provider: AIProvider
+    let contestant: Contestant
     let result: LabResult?
     let isRunning: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(provider.title)
+                Text(contestant.title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.6))
                 Spacer()
                 if isRunning {
                     ProgressView().tint(.white)
-                } else if let result, result.seconds > 0 {
-                    Text(String(format: "%.1fs", result.seconds))
+                } else if let result, result.answer != nil || result.error != nil {
+                    Text(timeText(result.seconds))
                         .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(Color.white.opacity(0.6))
@@ -236,22 +403,30 @@ private struct ResultCard: View {
                     .foregroundStyle(Color.white.opacity(0.8))
             }
 
-            if let advice = result?.advice {
-                Text("\(advice.move.label) · \(advice.amount.label)")
+            if let answer = result?.answer {
+                Text("\(answer.move.label) · \(answer.amount.label)")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Color.yellow)
 
-                Text("\(advice.technique) · \(advice.subject)")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.85))
+                Text("\(answer.problem.label) · \(answer.technique.label)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
 
-                Text(advice.reason)
+                Text(answer.reason)
                     .font(.system(size: 14))
-                    .foregroundStyle(Color.white.opacity(0.7))
+                    .foregroundStyle(Color.white.opacity(0.8))
+
+                Text("Saw: \(answer.observation) (\(answer.subject))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.5))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        seconds < 0.1 ? "instant" : String(format: "%.1fs", seconds)
     }
 }

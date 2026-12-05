@@ -7,9 +7,11 @@ struct ContentView: View {
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
+    @AppStorage("tallPreview") private var tallPreview = true
     @State private var showViewer = false
     @State private var showSettings = false
     @State private var showLab = false
+    @State private var openLabAfterSettings = false
     @State private var flash = false
     @State private var pinchStartZoom: Double?
 
@@ -24,15 +26,19 @@ struct ContentView: View {
             } else {
                 GeometryReader { geo in
                     let width = geo.size.width
+                    let exactHeight = width * 4 / 3
+                    let roomLeft = geo.size.height - topBarHeight - minBottomHeight
+                    let tallHeight = max(exactHeight, min(roomLeft, width * 3 / 2))
                     VStack(spacing: 0) {
                         topBar
                         previewArea
-                            .frame(width: width, height: width * 4 / 3)
+                            .frame(width: width, height: tallPreview ? tallHeight : exactHeight)
                         Spacer(minLength: 0)
                         bottomBar
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity)
+                    .animation(.easeInOut(duration: 0.3), value: tallPreview)
                 }
             }
         }
@@ -48,12 +54,26 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showViewer) {
             PhotoViewer(library: library)
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if openLabAfterSettings {
+                openLabAfterSettings = false
+                showLab = true
+            }
+        }) {
+            SettingsView(onOpenLab: {
+                openLabAfterSettings = true
+                showSettings = false
+            })
+            .presentationDetents([.medium, .large])
+            .presentationBackground(.ultraThinMaterial)
+        }
+        .fullScreenCover(isPresented: $showLab) {
+            AILabView()
         }
     }
+
+    private let topBarHeight: CGFloat = 44
+    private let minBottomHeight: CGFloat = 112
 
     private var background: some View {
         ZStack {
@@ -86,7 +106,7 @@ struct ContentView: View {
             }
             .padding(.leading, 16)
         }
-        .frame(height: 48)
+        .frame(height: topBarHeight)
         .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
     }
 
@@ -190,7 +210,7 @@ struct ContentView: View {
             Spacer()
             settingsButton
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, 36)
     }
 
     private var thumbnailButton: some View {
@@ -206,10 +226,10 @@ struct ContentView: View {
                     Color.white.opacity(0.1)
                 }
             }
-            .frame(width: 56, height: 56)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(width: 48, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(Color.white.opacity(0.3), lineWidth: 1)
             )
         }
@@ -217,9 +237,9 @@ struct ContentView: View {
 
     private var settingsButton: some View {
         Image(systemName: "gearshape")
-            .font(.system(size: 20, weight: .medium))
+            .font(.system(size: 18, weight: .medium))
             .foregroundStyle(Color.white)
-            .frame(width: 56, height: 56)
+            .frame(width: 48, height: 48)
             .glassEffect(.regular.interactive(), in: Circle())
             .contentShape(Circle())
             .onTapGesture {
@@ -229,9 +249,6 @@ struct ContentView: View {
                 UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
                 showLab = true
             }
-            .fullScreenCover(isPresented: $showLab) {
-                AILabView()
-            }
     }
 
     private var shutterButton: some View {
@@ -239,8 +256,8 @@ struct ContentView: View {
             takePhoto()
         } label: {
             ZStack {
-                Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
-                Circle().fill(Color.white).frame(width: 62, height: 62)
+                Circle().stroke(Color.white, lineWidth: 4).frame(width: 68, height: 68)
+                Circle().fill(Color.white).frame(width: 56, height: 56)
             }
         }
     }
