@@ -2,7 +2,7 @@ import AVFoundation
 import Photos
 import UIKit
 
-final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
 
     @Published var permissionDenied = false
@@ -12,6 +12,9 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     @Published var selectedMegapixels: Int = 48
 
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
+    private let frameQueue = DispatchQueue(label: "camera.frame.queue", qos: .userInitiated)
+    var onFrame: ((CVPixelBuffer) -> Void)?
     private let sessionQueue = DispatchQueue(label: "camera.session.queue")
     private var virtualCamera: AVCaptureDevice?
     private var mainCamera: AVCaptureDevice?
@@ -103,7 +106,13 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
 
         session.addInput(input)
         session.addOutput(photoOutput)
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(self, queue: frameQueue)
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+        }
         session.commitConfiguration()
+        configureFrameConnection()
 
         virtualCamera = virtual
         mainCamera = main
@@ -162,6 +171,14 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addInput(oldInput)
         }
         session.commitConfiguration()
+        configureFrameConnection()
+    }
+
+    private func configureFrameConnection() {
+        guard let connection = videoOutput.connection(with: .video) else { return }
+        if connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
     }
 
     private func refreshForActiveDevice() {
@@ -176,35 +193,23 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             photoOutput.maxPhotoDimensions = dims
         }
 
-        configureZoom(for: camera, lockToOneX: chosenMegapixels > 12)
+        configureZoom(for: camera)
         applyExposureBias()
     }
 
-    private func configureZoom(for camera: AVCaptureDevice, lockToOneX: Bool) {
+    private static let zoomStops: [Double] = [0.5, 1, 2, 5, 10]
+
+    private func configureZoom(for camera: AVCaptureDevice) {
         let hasUltraWide = camera.constituentDevices.contains {
             $0.deviceType == .builtInUltraWideCamera
         }
         let switches = camera.virtualDeviceSwitchOverVideoZoomFactors.map { $0.doubleValue }
         let multiplier = hasUltraWide ? (switches.first ?? 1) : 1
-        let extraSwitches = hasUltraWide ? Array(switches.dropFirst()) : switches
 
-        var minZoom = camera.minAvailableVideoZoomFactor / multiplier
-        var maxZoom = min(camera.maxAvailableVideoZoomFactor / multiplier, 10)
-        var zoomList: [Double]
-
-        if lockToOneX {
-            minZoom = 1
-            maxZoom = 1
-            zoomList = [1]
-        } else {
-            var options: Set<Double> = [1]
-            if hasUltraWide { options.insert(0.5) }
-            for factor in extraSwitches { options.insert((factor / multiplier).rounded()) }
-            if maxZoom >= 2 { options.insert(2) }
-            let low = minZoom
-            let high = maxZoom
-            zoomList = options.filter { $0 >= low - 0.01 && $0 <= high + 0.01 }.sorted()
-        }
+        let minZoom = camera.minAvailableVideoZoomFactor / multiplier
+        let maxZoom = min(camera.maxAvailableVideoZoomFactor / multiplier, 10)
+        let matching = Self.zoomStops.filter { $0 >= minZoom - 0.01 && $0 <= maxZoom + 0.01 }
+        let zoomList = matching.isEmpty ? [1.0] : matching
 
         do {
             try camera.lockForConfiguration()
@@ -259,6 +264,21 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
                 device.unlockForConfiguration()
             } catch {}
         }
+    }
+
+    func snapZoomToNearestStop() {
+        guard let nearest = zoomOptions.min(by: { abs($0 - displayZoom) < abs($1 - displayZoom) }),
+              abs(nearest - displayZoom) < 0.12,
+              abs(nearest - displayZoom) > 0.005 else { return }
+        setZoom(nearest)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let handler = onFrame,
+              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        handler(buffer)
     }
 
     func setMegapixels(_ value: Int) {

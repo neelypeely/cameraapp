@@ -3,6 +3,9 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var camera = CameraService()
     @StateObject private var library = PhotoLibrary()
+    @StateObject private var coach = LiveCoach()
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("liveGuidance") private var liveGuidance = true
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("shutterHaptics") private var haptics = true
@@ -44,9 +47,16 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            camera.onFrame = { [coach] buffer in
+                coach.process(buffer)
+            }
             camera.start()
             camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()
+            coach.setEnabled(guidanceActive)
+        }
+        .onChange(of: guidanceActive) { _, isOn in
+            coach.setEnabled(isOn)
         }
         .onChange(of: exposureBias) { _, newValue in
             camera.setExposureBias(newValue)
@@ -74,6 +84,10 @@ struct ContentView: View {
 
     private var menuOpen: Bool {
         showSettings || showViewer || showLab
+    }
+
+    private var guidanceActive: Bool {
+        liveGuidance && !menuOpen && !camera.permissionDenied && scenePhase == .active
     }
 
     private let topBarHeight: CGFloat = 44
@@ -120,7 +134,10 @@ struct ContentView: View {
                 if showGrid { GridOverlay().transition(.opacity) }
             }
             .overlay {
-                if showLevel && !menuOpen { LevelOverlay().transition(.opacity) }
+                if showLevel && !menuOpen && !liveGuidance { LevelOverlay().transition(.opacity) }
+            }
+            .overlay {
+                if liveGuidance && !menuOpen { GuidanceOverlay(coach: coach) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
@@ -145,7 +162,10 @@ struct ContentView: View {
                         pinchStartZoom = start
                         camera.setZoom(start * value.magnification, animated: false)
                     }
-                    .onEnded { _ in pinchStartZoom = nil }
+                    .onEnded { _ in
+                        pinchStartZoom = nil
+                        camera.snapZoomToNearestStop()
+                    }
             )
     }
 
@@ -186,13 +206,14 @@ struct ContentView: View {
     }
 
     private var zoomPicker: some View {
-        HStack(spacing: 4) {
-            ForEach(camera.zoomOptions, id: \.self) { option in
-                let selected = abs(camera.displayZoom - option) < 0.05
+        let activeIndex = camera.zoomOptions.lastIndex { $0 <= camera.displayZoom + 0.05 } ?? 0
+        return HStack(spacing: 4) {
+            ForEach(Array(camera.zoomOptions.enumerated()), id: \.offset) { index, option in
+                let selected = index == activeIndex
                 Button {
                     camera.setZoom(option)
                 } label: {
-                    Text(String(format: "%g", option) + "x")
+                    Text(zoomLabel(selected ? camera.displayZoom : option))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(selected ? Color.yellow : Color.white)
                         .frame(width: 38, height: 38)
@@ -204,6 +225,13 @@ struct ContentView: View {
         }
         .padding(4)
         .glassEffect(.regular, in: Capsule())
+    }
+
+    private func zoomLabel(_ value: Double) -> String {
+        if abs(value - value.rounded()) < 0.05 {
+            return String(format: "%g", value.rounded()) + "x"
+        }
+        return String(format: "%.1f", value) + "x"
     }
 
     private var bottomBar: some View {

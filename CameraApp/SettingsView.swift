@@ -5,6 +5,8 @@ struct SettingsView: View {
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
+    @AppStorage("liveGuidance") private var liveGuidance = true
+    @AppStorage(LiveCoach.hapticsKey) private var guidanceHaptics = true
     @AppStorage(AICoach.providerKey) private var aiProvider = AICoach.defaultProvider.rawValue
     @AppStorage("tallPreview") private var tallPreview = true
     @Environment(\.dismiss) private var dismiss
@@ -29,6 +31,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Toggle("Live guidance", isOn: $liveGuidance)
+                    Toggle("Guidance haptics", isOn: $guidanceHaptics)
+                        .disabled(!liveGuidance)
+                } header: {
+                    Text("Coach")
+                } footer: {
+                    Text("Move your phone until the + at the center of the screen lines up with the + in the ghost frame. The ghost frame tilts to show how to level the horizon, and the app taps when you hit the spot.")
+                }
+                .listRowBackground(Color.white.opacity(0.08))
+
                 Section("Guides") {
                     Toggle("Grid", isOn: $showGrid)
                     Toggle("Level", isOn: $showLevel)
