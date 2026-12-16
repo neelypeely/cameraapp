@@ -20,6 +20,17 @@ struct AILabView: View {
     @State private var crashNote: String?
     @State private var quotaRefresh = 0
 
+    @AppStorage(ScanTuning.useAIKey) private var scanUseAI = true
+    @AppStorage(ScanTuning.invertMotionKey) private var scanInvert = false
+    @AppStorage(ScanTuning.debugKey) private var scanDebug = false
+    @AppStorage(ScanTuning.motionAmountKey) private var scanMotionAmount = ScanTuning.defaultMotionAmount
+    @AppStorage(ScanTuning.followSpeedKey) private var scanFollowSpeed = ScanTuning.defaultFollowSpeed
+    @AppStorage(ScanTuning.timeLimitKey) private var scanTimeLimit = ScanTuning.defaultTimeLimit
+    @State private var scanPlan: ScenePlan?
+    @State private var scanResult: ScenePickResult?
+    @State private var scanError: String?
+    @State private var scanRunning = false
+
     private var provider: Binding<AIProvider> {
         Binding(
             get: { AIProvider(rawValue: providerRaw) ?? AICoach.defaultProvider },
@@ -71,6 +82,7 @@ struct AILabView: View {
                     instructionsEditor
                     runButtons
                     resultsSection
+                    scanSection
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 40)
@@ -116,6 +128,11 @@ struct AILabView: View {
                         .overlay {
                             if showOverlay, let facts {
                                 FactsOverlay(facts: facts)
+                            }
+                        }
+                        .overlay {
+                            if let scanPlan {
+                                ScanPlanOverlay(plan: scanPlan, pick: scanResult?.crop)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -259,6 +276,145 @@ struct AILabView: View {
         }
     }
 
+    private var scanSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("Scan tuning")
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Use AI to pick (off = Vision only)", isOn: $scanUseAI)
+                Toggle("Invert motion", isOn: $scanInvert)
+                Toggle("Show debug numbers on camera", isOn: $scanDebug)
+            }
+            .font(.system(size: 15))
+            .tint(Color.yellow)
+
+            VStack(alignment: .leading, spacing: 12) {
+                tuningSlider("Motion amount", value: $scanMotionAmount, range: 0.5...2,
+                             text: String(format: "%.2f×", scanMotionAmount))
+                tuningSlider("Follow speed", value: $scanFollowSpeed, range: 0.1...1,
+                             text: String(format: "%.2f", scanFollowSpeed))
+                tuningSlider("AI time limit", value: $scanTimeLimit, range: 2...10,
+                             text: String(format: "%.0f s", scanTimeLimit))
+            }
+
+            Text("If the yellow frame moves the wrong way when you turn the phone, switch on Invert motion. If it moves the right way but too far or not far enough, change Motion amount. A lower follow speed is smoother but lags more.")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.55))
+
+            Button("Reset tuning") {
+                scanUseAI = true
+                scanInvert = false
+                scanDebug = false
+                scanMotionAmount = ScanTuning.defaultMotionAmount
+                scanFollowSpeed = ScanTuning.defaultFollowSpeed
+                scanTimeLimit = ScanTuning.defaultTimeLimit
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.yellow)
+
+            let canScan = prepared != nil && !scanRunning
+            Button {
+                runScanTest()
+            } label: {
+                Text("Test Scan pick on this photo")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.yellow)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canScan)
+            .opacity(canScan ? 1 : 0.4)
+
+            scanResultCard
+        }
+        .foregroundStyle(Color.white)
+    }
+
+    @ViewBuilder
+    private var scanResultCard: some View {
+        if scanRunning {
+            HStack(spacing: 10) {
+                ProgressView().tint(.white)
+                Text("Scanning the photo…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.white.opacity(0.7))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else if let scanResult {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(scanResult.source.rawValue) picked #\(scanResult.crop.candidateIndex + 1): \(scanResult.label)")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color.yellow)
+                Text("\(scanResult.crop.style.label.capitalized) · \(scanResult.crop.size.label) · \(String(format: "%.1fs", scanResult.seconds))")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Text(scanResult.reason)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.white.opacity(0.8))
+                if let note = scanResult.note {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.orange)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else if let scanError {
+            Text(scanError)
+                .font(.system(size: 14))
+                .foregroundStyle(Color.white.opacity(0.8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private func tuningSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(text)
+                    .monospacedDigit()
+                    .foregroundStyle(Color.white.opacity(0.6))
+            }
+            Slider(value: value, in: range)
+                .tint(Color.yellow)
+        }
+        .font(.system(size: 15))
+    }
+
+    private func runScanTest() {
+        guard let prepared, !scanRunning else { return }
+        scanRunning = true
+        scanPlan = nil
+        scanResult = nil
+        scanError = nil
+        let useAI = scanUseAI
+        let timeLimit = scanTimeLimit
+        labStep = "scan pick"
+        Task {
+            let plan = await Task.detached(priority: .userInitiated) {
+                ScenePlanner.plan(prepared)
+            }.value
+            scanPlan = plan
+            let result = await AICoach.pickScene(plan: plan, image: prepared, timeout: timeLimit, useAI: useAI)
+            scanResult = result
+            if result == nil {
+                scanError = "No clear subject found in this photo."
+            }
+            scanRunning = false
+            labStep = ""
+            quotaRefresh += 1
+        }
+    }
+
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 13, weight: .semibold))
@@ -294,6 +450,9 @@ struct AILabView: View {
         facts = nil
         prepared = nil
         loadError = nil
+        scanPlan = nil
+        scanResult = nil
+        scanError = nil
         analyzing = true
         Task {
             guard let data = try? await item.loadTransferable(type: Data.self),
@@ -433,6 +592,43 @@ private struct FactsOverlay: View {
                                  width: box.width * size.width,
                                  height: box.height * size.height),
              cornerRadius: 6)
+    }
+}
+
+private struct ScanPlanOverlay: View {
+    let plan: ScenePlan
+    let pick: CropChoice?
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(plan.candidates.enumerated()), id: \.offset) { index, candidate in
+                    let rect = scaled(candidate.box, in: size)
+                    Path(roundedRect: rect, cornerRadius: 4)
+                        .stroke(Color.white.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    Text("\(index + 1)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 4)
+                        .background(Color.white)
+                        .position(x: rect.minX + 8, y: rect.minY + 8)
+                }
+
+                if let pick {
+                    Path(roundedRect: scaled(pick.rect, in: size), cornerRadius: 8)
+                        .stroke(Color.yellow, lineWidth: 3)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func scaled(_ box: CGRect, in size: CGSize) -> CGRect {
+        CGRect(x: box.minX * size.width,
+               y: box.minY * size.height,
+               width: box.width * size.width,
+               height: box.height * size.height)
     }
 }
 

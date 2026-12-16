@@ -2,6 +2,11 @@ import AVFoundation
 import Photos
 import UIKit
 
+struct CameraOptics {
+    var fieldOfView: Double
+    var zoomFactor: Double
+}
+
 final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
 
@@ -28,6 +33,24 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var mainSizes: [Int: CMVideoDimensions] = [:]
     private var chosenMegapixels = 48
     private var exposureBias: Float = 0
+    private let opticsLock = NSLock()
+    private var opticsDevice: AVCaptureDevice?
+
+    // Field of view is in degrees across the camera's long side, at zoom factor 1.
+    func optics() -> CameraOptics {
+        opticsLock.lock()
+        let device = opticsDevice
+        opticsLock.unlock()
+        guard let device else { return CameraOptics(fieldOfView: 70, zoomFactor: 1) }
+        return CameraOptics(fieldOfView: Double(device.activeFormat.videoFieldOfView),
+                            zoomFactor: Double(device.videoZoomFactor))
+    }
+
+    private func setOpticsDevice(_ device: AVCaptureDevice?) {
+        opticsLock.lock()
+        opticsDevice = device
+        opticsLock.unlock()
+    }
 
     func start() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -118,6 +141,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         mainCamera = main
         activeDevice = first
         activeInput = input
+        setOpticsDevice(first)
         isConfigured = true
 
         if let virtual {
@@ -167,6 +191,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addInput(newInput)
             activeInput = newInput
             activeDevice = target
+            setOpticsDevice(target)
         } else if let oldInput {
             session.addInput(oldInput)
         }

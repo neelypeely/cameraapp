@@ -1,21 +1,12 @@
 import CoreGraphics
 import Foundation
 
-struct RuleResult {
-    var answer: CoachAnswer
-    var shift: CGVector
-}
-
 enum CompositionRules {
     static let horizonTolerance = 1.5
     static let placementTolerance = 0.07
     static let edgeMargin = 0.02
 
     static func advise(_ facts: SceneFacts) -> CoachAnswer {
-        adviseWithShift(facts).answer
-    }
-
-    static func adviseWithShift(_ facts: SceneFacts) -> RuleResult {
         let subjectLabel = subjectName(facts)
         let observation = describe(facts)
 
@@ -23,16 +14,14 @@ enum CompositionRules {
                   _ technique: CoachTechnique,
                   _ move: CoachMove,
                   _ amount: CoachAmount,
-                  _ reason: String,
-                  shift: CGVector = .zero) -> RuleResult {
-            let answer = CoachAnswer(observation: observation,
-                                     subject: subjectLabel,
-                                     problem: problem,
-                                     technique: technique,
-                                     move: move,
-                                     amount: amount,
-                                     reason: reason)
-            return RuleResult(answer: answer, shift: shift)
+                  _ reason: String) -> CoachAnswer {
+            CoachAnswer(observation: observation,
+                        subject: subjectLabel,
+                        problem: problem,
+                        technique: technique,
+                        move: move,
+                        amount: amount,
+                        reason: reason)
         }
 
         if let tilt = facts.horizonDegrees, abs(tilt) >= horizonTolerance, abs(tilt) <= 20 {
@@ -52,8 +41,7 @@ enum CompositionRules {
 
         if hasFaces, Double(subject.minY) < 0.03 {
             return make(.noHeadroom, .headroom, .tiltUp, .small,
-                        "The head is touching the top edge; a little space above it looks more natural.",
-                        shift: CGVector(dx: 0, dy: 0.08))
+                        "The head is touching the top edge; a little space above it looks more natural.")
         }
 
         if edgesTouched(subject) >= 3 || area > 0.8 {
@@ -82,40 +70,32 @@ enum CompositionRules {
 
         if max(abs(dx), abs(dy)) >= placementTolerance {
             let technique: CoachTechnique = hasFaces && abs(dy) >= abs(dx) ? .headroom : .ruleOfThirds
-            let shift = CGVector(dx: dx, dy: dy)
             if abs(dx) >= abs(dy) {
                 let move: CoachMove = dx > 0 ? .panLeft : .panRight
                 return make(.subjectPlacement, technique, move, amountFor(dx),
-                            "Shifting the subject onto a strong line of the frame gives the photo more balance.",
-                            shift: shift)
+                            "Shifting the subject onto a strong line of the frame gives the photo more balance.")
             } else {
                 let move: CoachMove = dy > 0 ? .tiltUp : .tiltDown
                 let reason = hasFaces
                     ? "Putting the eyes near the upper third line gives the face the right amount of headroom."
                     : "Moving the subject onto a strong line of the frame gives the photo more balance."
-                return make(.subjectPlacement, technique, move, amountFor(dy), reason, shift: shift)
+                return make(.subjectPlacement, technique, move, amountFor(dy), reason)
             }
         }
 
         if let clutter = facts.otherSubjects.first(where: { Double($0.width * $0.height) < 0.05 && edgesTouched($0) > 0 }) {
             let move: CoachMove
-            let nudge: CGVector
             if Double(clutter.minX) < edgeMargin {
                 move = .panRight
-                nudge = CGVector(dx: -0.06, dy: 0)
             } else if Double(clutter.maxX) > 1 - edgeMargin {
                 move = .panLeft
-                nudge = CGVector(dx: 0.06, dy: 0)
             } else if Double(clutter.minY) < edgeMargin {
                 move = .tiltDown
-                nudge = CGVector(dx: 0, dy: -0.06)
             } else {
                 move = .tiltUp
-                nudge = CGVector(dx: 0, dy: 0.06)
             }
             return make(.edgeClutter, .negativeSpace, move, .small,
-                        "Something small at the edge pulls the eye away; nudge the frame to drop it.",
-                        shift: nudge)
+                        "Something small at the edge pulls the eye away; nudge the frame to drop it.")
         }
 
         if facts.brightness < 0.18 || facts.shadowClipping > 0.25 {

@@ -66,7 +66,7 @@ struct SceneFacts {
 }
 
 enum SceneAnalyzer {
-    static func analyze(_ image: CGImage, live: Bool = false) -> SceneFacts {
+    static func analyze(_ image: CGImage) -> SceneFacts {
         var facts = SceneFacts()
         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
 
@@ -83,13 +83,13 @@ enum SceneAnalyzer {
         }
 
         let horizon = VNDetectHorizonRequest()
-        if !live, (try? handler.perform([horizon])) != nil,
+        if (try? handler.perform([horizon])) != nil,
            let observation = horizon.results?.first as? VNHorizonObservation {
             facts.horizonDegrees = Double(observation.angle) * 180 / .pi
         }
 
         let aesthetics = VNCalculateImageAestheticsScoresRequest()
-        if !live, (try? handler.perform([aesthetics])) != nil,
+        if (try? handler.perform([aesthetics])) != nil,
            let observation = aesthetics.results?.first as? VNImageAestheticsScoresObservation {
             facts.qualityScore = Double(observation.overallScore)
             facts.isUtility = observation.isUtility

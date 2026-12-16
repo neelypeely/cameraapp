@@ -14,34 +14,47 @@ struct PlusMark: View {
 }
 
 struct GuidanceOverlay: View {
-    @ObservedObject var coach: LiveCoach
-
-    private let edgeInset: CGFloat = 26
+    @ObservedObject var ghost: GhostModel
+    var onSize: (CGSize) -> Void
+    @AppStorage(ScanTuning.debugKey) private var showDebug = false
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let g = coach.guidance
+            let g = ghost.state
             let middle = CGPoint(x: size.width / 2, y: size.height / 2)
-            let ghostX = min(max(middle.x + CGFloat(g.offsetX) * size.width, edgeInset), size.width - edgeInset)
-            let ghostY = min(max(middle.y + CGFloat(g.offsetY) * size.height, edgeInset), size.height - edgeInset)
-            let ghostCenter = CGPoint(x: ghostX, y: ghostY)
 
             ZStack {
                 if g.showsGhost {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(
-                            Color.yellow.opacity(g.isLocked ? 0.9 : 0.55),
-                            style: StrokeStyle(lineWidth: 1.5, dash: g.isLocked ? [] : [7, 6])
-                        )
-                        .frame(width: size.width * CGFloat(g.scale),
-                               height: size.height * CGFloat(g.scale))
+                        .strokeBorder(Color.yellow.opacity(g.isLocked ? 1 : 0.85),
+                                      lineWidth: g.isLocked ? 3 : 2)
+                        .frame(width: max(g.ghostSize.width, 1), height: max(g.ghostSize.height, 1))
                         .rotationEffect(.degrees(g.rotation))
-                        .position(ghostCenter)
+                        .position(g.frameCenter)
 
-                    PlusMark()
-                        .foregroundStyle(Color.yellow)
-                        .position(ghostCenter)
+                    if !g.isLocked {
+                        Path { path in
+                            path.move(to: middle)
+                            path.addLine(to: g.markCenter)
+                        }
+                        .stroke(Color.yellow.opacity(0.85),
+                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [2, 6]))
+                        .shadow(color: Color.black.opacity(0.35), radius: 1)
+                    }
+
+                    if g.isOffscreen {
+                        Image(systemName: "arrowtriangle.right.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(Color.yellow)
+                            .shadow(color: Color.black.opacity(0.35), radius: 2)
+                            .rotationEffect(.radians(g.arrowAngle))
+                            .position(g.markCenter)
+                    } else {
+                        PlusMark()
+                            .foregroundStyle(Color.yellow)
+                            .position(g.markCenter)
+                    }
                 }
 
                 PlusMark()
@@ -53,16 +66,31 @@ struct GuidanceOverlay: View {
                     Spacer()
                 }
                 .padding(.top, 14)
+
+                if showDebug && !g.debugText.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(g.debugText)
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.white)
+                            .multilineTextAlignment(.leading)
+                            .padding(8)
+                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal, 12)
+                    }
+                    .padding(.bottom, 72)
+                }
             }
             .frame(width: size.width, height: size.height)
-            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: g)
-            .onAppear { coach.setViewSize(size) }
-            .onChange(of: size) { _, newSize in coach.setViewSize(newSize) }
+            .animation(.easeOut(duration: 0.2), value: g.isLocked)
+            .animation(.easeOut(duration: 0.2), value: g.showsGhost)
+            .onAppear { onSize(size) }
+            .onChange(of: size) { _, newSize in onSize(newSize) }
         }
         .allowsHitTesting(false)
     }
 
-    private func hintPill(_ g: LiveGuidance) -> some View {
+    private func hintPill(_ g: GhostState) -> some View {
         VStack(spacing: 2) {
             Text(g.headline)
                 .font(.system(size: 14, weight: .semibold))
@@ -70,6 +98,7 @@ struct GuidanceOverlay: View {
                 Text(g.caption)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.65))
+                    .lineLimit(2)
             }
         }
         .foregroundStyle(g.isLocked ? Color.yellow : Color.white)
@@ -77,6 +106,7 @@ struct GuidanceOverlay: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 24)
         .opacity(g.headline.isEmpty ? 0 : 1)
     }
 }

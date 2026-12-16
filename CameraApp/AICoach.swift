@@ -199,6 +199,99 @@ struct CoachAnswer {
     }
 }
 
+@Generable
+enum CandidateNumber {
+    case one
+    case two
+    case three
+    case four
+    case five
+
+    var index: Int {
+        switch self {
+        case .one: return 0
+        case .two: return 1
+        case .three: return 2
+        case .four: return 3
+        case .five: return 4
+        }
+    }
+}
+
+@Generable
+enum FramingChoice {
+    case leftThird
+    case centered
+    case rightThird
+
+    var style: CropStyle {
+        switch self {
+        case .leftThird: return .leftThird
+        case .centered: return .centered
+        case .rightThird: return .rightThird
+        }
+    }
+}
+
+@Generable
+enum SizeChoice {
+    case tight
+    case medium
+    case wide
+
+    var size: CropSize {
+        switch self {
+        case .tight: return .tight
+        case .medium: return .medium
+        case .wide: return .wide
+        }
+    }
+}
+
+@Generable
+struct ScenePick {
+    var subject: CandidateNumber
+
+    var framing: FramingChoice
+
+    var size: SizeChoice
+
+    @Guide(description: "One short, friendly sentence on why this subject and framing look good")
+    var reason: String
+}
+
+enum PickSource: String {
+    case cloud = "Apple cloud"
+    case onDevice = "On-device"
+    case vision = "Vision"
+}
+
+struct ScenePickResult {
+    var crop: CropChoice
+    var label: String
+    var source: PickSource
+    var reason: String
+    var seconds: Double
+    var note: String?
+}
+
+private final class ResumeOnce<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T?, Never>?
+
+    init(_ continuation: CheckedContinuation<T?, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: T?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
+    }
+}
+
 struct LabResult {
     var answer: CoachAnswer?
     var error: String?
@@ -355,6 +448,146 @@ enum AICoach {
                              error: message,
                              seconds: Date().timeIntervalSince(start),
                              session: session)
+        }
+    }
+
+    // MARK: - Scan: choosing a subject and a frame
+
+    static let sceneInstructions = """
+    You are an expert photographer helping someone aim their camera. You see one photo with numbered yellow boxes around possible subjects.
+
+    Choose the subject that would make the most beautiful, interesting photo. Then choose where it should sit in the new frame and how much room to leave around it.
+
+    Framing: leftThird puts the subject on the left third line, rightThird on the right third line, centered in the middle. Centered suits symmetry and large subjects. The thirds suit most other shots; leave open space on the side the subject faces.
+    Size: tight fills the frame with the subject, medium keeps some surroundings, wide shows the subject within its scene.
+
+    Only choose a number that has a box on the photo. Keep the reason to one short sentence.
+    """
+
+    static func scenePrompt(_ plan: ScenePlan) -> String {
+        var lines = ["Numbered subjects. Positions are fractions of the photo: x from the left edge, y from the top."]
+        for (i, candidate) in plan.candidates.enumerated() {
+            let box = candidate.box
+            lines.append("\(i + 1). \(candidate.label): center x \(SceneFacts.fmt(Double(box.midX))), y \(SceneFacts.fmt(Double(box.midY))); covers \(SceneFacts.percent(Double(box.width * box.height))) of the photo.")
+        }
+        if !plan.sceneLabels.isEmpty {
+            lines.append("The scene looks like: \(plan.sceneLabels.joined(separator: ", ")).")
+        }
+        lines.append("Pick one subject number, a framing and a size.")
+        return lines.joined(separator: "\n")
+    }
+
+    static func pickScene(plan: ScenePlan, image: CGImage, timeout: Double, useAI: Bool) async -> ScenePickResult? {
+        let start = Date()
+        guard let visionPick = plan.visionPick else { return nil }
+
+        var fallback = ScenePickResult(crop: visionPick,
+                                       label: label(for: visionPick, in: plan),
+                                       source: .vision,
+                                       reason: visionReason(for: visionPick),
+                                       seconds: 0,
+                                       note: nil)
+        guard useAI else { return fallback }
+
+        let preferred = AIProvider(rawValue: UserDefaults.standard.string(forKey: providerKey) ?? "") ?? defaultProvider
+        let order: [AIProvider] = preferred == .cloud ? [.cloud, .onDevice] : [.onDevice]
+
+        guard let labeled = ScenePlanner.labeledImage(image, candidates: plan.candidates) else {
+            fallback.note = "Couldn't prepare the photo for the AI"
+            return fallback
+        }
+        let text = scenePrompt(plan)
+        let deadline = start.addingTimeInterval(timeout)
+        var notes: [String] = []
+
+        for provider in order {
+            if let reason = unavailableReason(for: provider) {
+                notes.append("\(provider.title): \(reason)")
+                continue
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0.3 else {
+                notes.append("Out of time")
+                break
+            }
+            guard let pick = await withTimeout(remaining, { await AICoach.askModel(provider, image: labeled, text: text) }) else {
+                notes.append("\(provider.title) didn't answer in time")
+                continue
+            }
+            let index = pick.subject.index
+            guard plan.candidates.indices.contains(index) else {
+                notes.append("\(provider.title) picked a number that isn't on the photo")
+                continue
+            }
+
+            var chosen = ScenePlanner.crop(for: index, in: plan.candidates, style: pick.framing.style, size: pick.size.size)
+            if let crop = chosen, crop.score < -0.8 {
+                chosen = ScenePlanner.bestCrop(for: index, in: plan.candidates)
+            }
+            guard let crop = chosen else { continue }
+
+            return ScenePickResult(crop: crop,
+                                   label: label(for: crop, in: plan),
+                                   source: provider == .cloud ? .cloud : .onDevice,
+                                   reason: pick.reason,
+                                   seconds: Date().timeIntervalSince(start),
+                                   note: notes.isEmpty ? nil : notes.joined(separator: " · "))
+        }
+
+        fallback.seconds = Date().timeIntervalSince(start)
+        fallback.note = notes.isEmpty ? nil : notes.joined(separator: " · ")
+        return fallback
+    }
+
+    private static func askModel(_ provider: AIProvider, image: CGImage, text: String) async -> ScenePick? {
+        let session: LanguageModelSession
+        switch provider {
+        case .onDevice:
+            session = LanguageModelSession(instructions: sceneInstructions)
+        case .cloud:
+            session = LanguageModelSession(model: cloudModel,
+                                           instructions: sceneInstructions)
+        }
+
+        do {
+            let response = try await session.respond(
+                generating: ScenePick.self,
+                options: GenerationOptions(samplingMode: .greedy)
+            ) {
+                text
+                Attachment(image)
+            }
+            return response.content
+        } catch {
+            return nil
+        }
+    }
+
+    // Returns nil if the work doesn't finish in time, without waiting for it to stop.
+    private static func withTimeout<T>(_ seconds: Double, _ work: @escaping () async -> T?) async -> T? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let once = ResumeOnce<T>(continuation)
+            let task = Task {
+                let value = await work()
+                once.resume(value)
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                task.cancel()
+                once.resume(nil)
+            }
+        }
+    }
+
+    private static func label(for crop: CropChoice, in plan: ScenePlan) -> String {
+        guard plan.candidates.indices.contains(crop.candidateIndex) else { return "subject" }
+        return plan.candidates[crop.candidateIndex].label
+    }
+
+    private static func visionReason(for crop: CropChoice) -> String {
+        switch crop.style {
+        case .centered: return "A centered frame gives this subject a calm, balanced look."
+        case .leftThird, .rightThird: return "Placing the subject on a third line gives the photo more balance."
         }
     }
 }

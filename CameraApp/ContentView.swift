@@ -3,7 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var camera = CameraService()
     @StateObject private var library = PhotoLibrary()
-    @StateObject private var coach = LiveCoach()
+    @StateObject private var coach = ScanCoach()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("liveGuidance") private var liveGuidance = true
     @AppStorage("showGrid") private var showGrid = false
@@ -49,6 +49,9 @@ struct ContentView: View {
         .onAppear {
             camera.onFrame = { [coach] buffer in
                 coach.process(buffer)
+            }
+            coach.opticsProvider = { [camera] in
+                camera.optics()
             }
             camera.start()
             camera.setExposureBias(exposureBias)
@@ -121,8 +124,9 @@ struct ContentView: View {
                     exposureBadge.transition(.opacity)
                 }
                 Spacer()
+                settingsButton
             }
-            .padding(.leading, 16)
+            .padding(.horizontal, 16)
         }
         .frame(height: topBarHeight)
         .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
@@ -137,7 +141,11 @@ struct ContentView: View {
                 if showLevel && !menuOpen && !liveGuidance { LevelOverlay().transition(.opacity) }
             }
             .overlay {
-                if liveGuidance && !menuOpen { GuidanceOverlay(coach: coach) }
+                if liveGuidance && !menuOpen {
+                    GuidanceOverlay(ghost: coach.ghost, onSize: { [coach] size in
+                        coach.setViewSize(size)
+                    })
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
@@ -188,6 +196,9 @@ struct ContentView: View {
             ForEach(camera.megapixelOptions, id: \.self) { value in
                 let selected = camera.selectedMegapixels == value
                 Button {
+                    if value != camera.selectedMegapixels {
+                        coach.clearTarget()
+                    }
                     camera.setMegapixels(value)
                 } label: {
                     Text("\(value)MP")
@@ -240,7 +251,7 @@ struct ContentView: View {
             Spacer()
             shutterButton
             Spacer()
-            settingsButton
+            scanButton
         }
         .padding(.horizontal, 36)
     }
@@ -267,11 +278,49 @@ struct ContentView: View {
         }
     }
 
+    private var scanButton: some View {
+        let enabled = guidanceActive
+        return Button {
+            if haptics {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            coach.scanTapped()
+        } label: {
+            ZStack {
+                switch coach.phase {
+                case .countingDown(let seconds):
+                    Text("\(seconds)")
+                        .font(.system(size: 20, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.yellow)
+                case .thinking:
+                    ProgressView()
+                        .tint(Color.yellow)
+                case .guiding:
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.yellow)
+                case .idle:
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.white)
+                }
+            }
+            .frame(width: 48, height: 48)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel("Scan")
+    }
+
     private var settingsButton: some View {
         Image(systemName: "gearshape")
-            .font(.system(size: 18, weight: .medium))
+            .font(.system(size: 16, weight: .medium))
             .foregroundStyle(Color.white)
-            .frame(width: 48, height: 48)
+            .frame(width: 36, height: 36)
             .glassEffect(.regular.interactive(), in: Circle())
             .contentShape(Circle())
             .onTapGesture {
@@ -303,5 +352,6 @@ struct ContentView: View {
             withAnimation(.easeIn(duration: 0.2)) { flash = false }
         }
         camera.capturePhoto()
+        coach.clearTarget()
     }
 }
