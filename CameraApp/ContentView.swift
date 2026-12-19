@@ -3,9 +3,9 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var camera = CameraService()
     @StateObject private var library = PhotoLibrary()
-    @StateObject private var coach = LiveCoach()
+    @StateObject private var scanCoach = ScanCoach()
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("liveGuidance") private var liveGuidance = true
+    @AppStorage("liveGuidance") private var scanGuidance = true
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = true
     @AppStorage("showReadout") private var showReadout = true
@@ -49,16 +49,16 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            camera.onFrame = { [coach] buffer in
-                coach.process(buffer)
+            camera.onFrame = { [scanCoach] buffer in
+                scanCoach.process(buffer)
             }
             camera.start()
             camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()
-            coach.setEnabled(guidanceActive)
+            scanCoach.setEnabled(guidanceActive)
         }
         .onChange(of: guidanceActive) { _, isOn in
-            coach.setEnabled(isOn)
+            scanCoach.setEnabled(isOn)
         }
         .onChange(of: exposureBias) { _, newValue in
             camera.setExposureBias(newValue)
@@ -89,7 +89,7 @@ struct ContentView: View {
     }
 
     private var guidanceActive: Bool {
-        liveGuidance && !menuOpen && !camera.permissionDenied && scenePhase == .active
+        scanGuidance && !menuOpen && !camera.permissionDenied && scenePhase == .active
     }
 
     private var anyManualActive: Bool {
@@ -148,10 +148,17 @@ struct ContentView: View {
                 if showGrid { GridOverlay().transition(.opacity) }
             }
             .overlay {
-                if showLevel && !menuOpen && !liveGuidance { LevelOverlay().transition(.opacity) }
+                if showLevel && !menuOpen && !scanGuidance { LevelOverlay().transition(.opacity) }
             }
             .overlay {
-                if liveGuidance && !menuOpen { GuidanceOverlay(coach: coach) }
+                if scanGuidance && !menuOpen {
+                    GuidanceOverlay(
+                        ghost: scanCoach.ghost,
+                        phase: scanCoach.phase,
+                        onSize: { scanCoach.setViewSize($0) },
+                        onScan: { scanCoach.scanTapped() }
+                    )
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
