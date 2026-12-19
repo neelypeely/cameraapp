@@ -275,15 +275,20 @@ struct ScenePickResult {
     var note: String?
 }
 
+private enum Timed<T> {
+    case finished(T?)
+    case timedOut
+}
+
 private final class ResumeOnce<T>: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<T?, Never>?
+    private var continuation: CheckedContinuation<T, Never>?
 
-    init(_ continuation: CheckedContinuation<T?, Never>) {
+    init(_ continuation: CheckedContinuation<T, Never>) {
         self.continuation = continuation
     }
 
-    func resume(_ value: T?) {
+    func resume(_ value: T) {
         lock.lock()
         let pending = continuation
         continuation = nil
@@ -515,8 +520,17 @@ enum AICoach {
                 notes.append("Out of time")
                 break
             }
-            guard let pick = await withTimeout(remaining, { await AICoach.askModel(provider, image: labeled, text: text) }) else {
+            guard await claimModel() else {
+                notes.append("The last AI request is still running")
+                break
+            }
+            let answer = await withTimeout(remaining, { await AICoach.askModel(provider, image: labeled, text: text) })
+            guard case .finished(let finished) = answer else {
                 notes.append("\(provider.title) didn't answer in time")
+                break
+            }
+            guard let pick = finished else {
+                notes.append("\(provider.title) couldn't answer")
                 continue
             }
             let index = pick.subject.index
@@ -544,7 +558,18 @@ enum AICoach {
         return fallback
     }
 
+    // True while a Scan request is still running, including one we stopped waiting for.
+    @MainActor private static var modelBusy = false
+
+    @MainActor private static func claimModel() -> Bool {
+        guard !modelBusy else { return false }
+        modelBusy = true
+        return true
+    }
+
+    // Call only after claimModel() returned true.
     @MainActor private static func askModel(_ provider: AIProvider, image: CGImage, text: String) async -> ScenePick? {
+        defer { modelBusy = false }
         let session: LanguageModelSession
         switch provider {
         case .onDevice:
@@ -568,18 +593,19 @@ enum AICoach {
         }
     }
 
-    // Returns nil if the work doesn't finish in time, without waiting for it to stop.
-    private static func withTimeout<T>(_ seconds: Double, _ work: @escaping () async -> T?) async -> T? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-            let once = ResumeOnce<T>(continuation)
-            let task = Task {
-                let value = await work()
-                once.resume(value)
+    // The work is never cancelled: FoundationModels crashes if a cloud request is cancelled
+    // mid-flight, so a late request is left to finish in the background and its answer is ignored.
+    private static func withTimeout<T>(_ seconds: Double, _ work: @escaping () async -> T?) async -> Timed<T> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Timed<T>, Never>) in
+            let once = ResumeOnce<Timed<T>>(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                once.resume(.timedOut)
             }
             Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                task.cancel()
-                once.resume(nil)
+                let value = await work()
+                timer.cancel()
+                once.resume(.finished(value))
             }
         }
     }
