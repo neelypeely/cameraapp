@@ -13,6 +13,39 @@ struct PlusMark: View {
     }
 }
 
+// Apple-style level: the outer pieces stay put, the middle pieces turn with the phone,
+// and everything turns yellow when level. The dot is the aim point the ghost frame lines up with.
+struct HorizonLevel: View {
+    var showsLine: Bool
+    var roll: Double
+    var isLevel: Bool
+    var isLocked: Bool
+
+    var body: some View {
+        ZStack {
+            if showsLine {
+                HStack(spacing: 64) {
+                    Capsule().frame(width: 26, height: 1.5)
+                    Capsule().frame(width: 26, height: 1.5)
+                }
+                HStack(spacing: 14) {
+                    Capsule().frame(width: 25, height: 1.5)
+                    Capsule().frame(width: 25, height: 1.5)
+                }
+                .rotationEffect(.degrees(isLevel ? 0 : max(-30, min(30, -roll))))
+            }
+            Circle()
+                .frame(width: 6, height: 6)
+                .foregroundStyle(isLocked ? Color.yellow : Color.white.opacity(0.9))
+        }
+        .foregroundStyle(isLevel ? Color.yellow : Color.white.opacity(0.9))
+        .shadow(color: Color.black.opacity(0.35), radius: 2)
+        .animation(.easeOut(duration: 0.15), value: isLevel)
+        .animation(.easeOut(duration: 0.15), value: isLocked)
+        .animation(.easeOut(duration: 0.2), value: showsLine)
+    }
+}
+
 struct GuidanceOverlay: View {
     @ObservedObject var ghost: GhostModel
     var onSize: (CGSize) -> Void
@@ -57,8 +90,7 @@ struct GuidanceOverlay: View {
                     }
                 }
 
-                PlusMark()
-                    .foregroundStyle(g.isLocked ? Color.yellow : Color.white.opacity(0.9))
+                HorizonLevel(showsLine: g.showsLevel, roll: g.levelRoll, isLevel: g.isLevel, isLocked: g.isLocked)
                     .position(middle)
 
                 VStack {

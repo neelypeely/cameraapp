@@ -43,6 +43,9 @@ struct GhostState: Equatable {
     var ghostSize: CGSize = .zero
     var rotation: Double = 0
     var isLocked = false
+    var showsLevel = false
+    var levelRoll: Double = 0
+    var isLevel = false
     var isOffscreen = false
     var arrowAngle: Double = 0
     var headline = ""
@@ -89,6 +92,8 @@ final class ScanCoach: ObservableObject {
     private var mapsReferenceToDevice: Bool?
     private var roll = 0.0
     private var upright = false
+    private var isLevel = false
+    private var hadLevelReading = false
 
     private var scanID = 0
     private var countdown = 0
@@ -104,6 +109,7 @@ final class ScanCoach: ObservableObject {
     private var isLocked = false
     private var lockCandidateSince: Date?
     private var lastHaptic = Date.distantPast
+    private var lastLevelHaptic = Date.distantPast
     private var message = ""
 
     // MARK: - Called by the views
@@ -385,23 +391,20 @@ final class ScanCoach: ObservableObject {
         let size = viewSize
         let middle = CGPoint(x: size.width / 2, y: size.height / 2)
         let levelRoll = upright ? roll : 0
-        let tilted = upright && abs(levelRoll) >= (isLocked ? 3 : 1.5)
-        let rotateHint = levelRoll > 0 ? "Rotate counterclockwise" : "Rotate clockwise"
+        let usesLevel = upright && (UserDefaults.standard.object(forKey: "showLevel") as? Bool ?? true)
+        updateLevel(usesLevel ? levelRoll : nil)
+        let tilted = usesLevel && !isLevel
 
         var next = GhostState()
         next.rotation = max(-30, min(30, -levelRoll))
+        next.showsLevel = usesLevel
+        next.levelRoll = levelRoll
+        next.isLevel = isLevel
         var debugLines: [String] = []
 
         switch phase {
         case .idle:
-            if tilted {
-                next.headline = rotateHint
-                next.caption = "Level the horizon"
-            } else if !message.isEmpty {
-                next.headline = message
-            } else {
-                next.headline = "Tap Scan to find a shot"
-            }
+            next.headline = message
 
         case .countingDown(let seconds):
             next.headline = "Hold still… \(seconds)"
@@ -453,9 +456,8 @@ final class ScanCoach: ObservableObject {
             updateLock(close && !tilted)
             next.isLocked = isLocked
 
-            if tilted {
-                next.headline = rotateHint
-                next.caption = "Level the horizon"
+            if close && tilted {
+                // Aimed but not level: the white horizon line is the hint, so the pill stays empty.
             } else if isLocked {
                 next.headline = "Take the shot"
                 next.caption = target.subject.capitalized
@@ -475,13 +477,39 @@ final class ScanCoach: ObservableObject {
         if ScanTuning.debug {
             let optics = opticsProvider()
             let motionMode = (referenceToDevice ? "A" : "B") + (mapsReferenceToDevice == nil ? "?" : "")
-            debugLines.append(String(format: "roll %.1f° · fov %.1f°", levelRoll, optics.fieldOfView) + " · motion " + motionMode)
+            debugLines.append(String(format: "roll %.1f°", levelRoll) + (isLevel ? " level" : "") + String(format: " · fov %.1f°", optics.fieldOfView) + " · motion " + motionMode)
             next.debugText = debugLines.joined(separator: "\n")
         }
 
         if next != ghost.state {
             ghost.state = next
         }
+    }
+
+    // One level reading for both the horizon line and the lock: level below 1.5°,
+    // and it stays level until the tilt passes 3° so the line doesn't flicker.
+    private func updateLevel(_ roll: Double?) {
+        guard let roll else {
+            isLevel = false
+            hadLevelReading = false
+            return
+        }
+        let wasLevel = isLevel
+        let hadReading = hadLevelReading
+        hadLevelReading = true
+        isLevel = abs(roll) < (wasLevel ? 3 : 1.5)
+        if isLevel && !wasLevel && hadReading && phase != .guiding {
+            fireLevelHaptic()
+        }
+    }
+
+    private func fireLevelHaptic() {
+        let now = Date()
+        guard now.timeIntervalSince(lastLevelHaptic) > 1.2 else { return }
+        let enabled = UserDefaults.standard.object(forKey: Self.hapticsKey) as? Bool ?? true
+        guard enabled else { return }
+        lastLevelHaptic = now
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func updateLock(_ meetsGoal: Bool) {

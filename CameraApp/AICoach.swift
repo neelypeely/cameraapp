@@ -338,7 +338,12 @@ enum AICoach {
     static let providerKey = "aiModel"
     static let defaultProvider = AIProvider.cloud
 
-    static let cloudModel = PrivateCloudComputeLanguageModel()
+    // Apple's cloud model must only be created and read on the main thread.
+    @MainActor static let cloudModel = PrivateCloudComputeLanguageModel()
+
+    @MainActor static func warmUp() {
+        _ = cloudModel
+    }
 
     static let defaultInstructions = """
     You are a friendly, expert photography coach. You are shown one photo. Give exactly one change that would most improve its framing.
@@ -357,7 +362,7 @@ enum AICoach {
     Keep the reason to one short sentence.
     """
 
-    static func unavailableReason(for provider: AIProvider) -> String? {
+    @MainActor static func unavailableReason(for provider: AIProvider) -> String? {
         switch provider {
         case .onDevice:
             if case .available = SystemLanguageModel.default.availability { return nil }
@@ -371,7 +376,7 @@ enum AICoach {
         }
     }
 
-    static func cloudQuota() -> CloudQuotaState {
+    @MainActor static func cloudQuota() -> CloudQuotaState {
         let usage = cloudModel.quotaUsage
         if usage.isLimitReached { return .reached }
         if case .belowLimit(let info) = usage.status, info.isApproachingLimit { return .approaching }
@@ -379,11 +384,11 @@ enum AICoach {
         return .unavailable
     }
 
-    static var canRaiseCloudLimit: Bool {
+    @MainActor static var canRaiseCloudLimit: Bool {
         cloudModel.quotaUsage.limitIncreaseSuggestion != nil
     }
 
-    static func showCloudLimitOptions() {
+    @MainActor static func showCloudLimitOptions() {
         cloudModel.quotaUsage.limitIncreaseSuggestion?.show()
     }
 
@@ -409,7 +414,7 @@ enum AICoach {
         return text
     }
 
-    static func run(image: CGImage, facts: SceneFacts?, provider: AIProvider, instructions: String) async -> LabResult {
+    @MainActor static func run(image: CGImage, facts: SceneFacts?, provider: AIProvider, instructions: String) async -> LabResult {
         let start = Date()
 
         if let reason = unavailableReason(for: provider) {
@@ -501,7 +506,7 @@ enum AICoach {
         var notes: [String] = []
 
         for provider in order {
-            if let reason = unavailableReason(for: provider) {
+            if let reason = await unavailableReason(for: provider) {
                 notes.append("\(provider.title): \(reason)")
                 continue
             }
@@ -539,7 +544,7 @@ enum AICoach {
         return fallback
     }
 
-    private static func askModel(_ provider: AIProvider, image: CGImage, text: String) async -> ScenePick? {
+    @MainActor private static func askModel(_ provider: AIProvider, image: CGImage, text: String) async -> ScenePick? {
         let session: LanguageModelSession
         switch provider {
         case .onDevice:

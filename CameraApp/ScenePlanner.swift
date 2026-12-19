@@ -1,6 +1,7 @@
+import Foundation
 import Vision
 import CoreGraphics
-import UIKit
+import CoreText
 
 enum CandidateKind {
     case faces
@@ -300,39 +301,54 @@ enum ScenePlanner {
 
     // MARK: - Image for the AI model
 
+    // Uses Core Graphics and Core Text only, so it is safe on a background thread.
     static func labeledImage(_ image: CGImage, candidates: [SceneCandidate]) -> CGImage? {
-        let size = CGSize(width: image.width, height: image.height)
-        guard size.width > 0, size.height > 0 else { return nil }
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        let rendered = renderer.image { _ in
-            UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
-            let lineWidth = max(2, size.width / 300)
-            let font = UIFont.boldSystemFont(ofSize: max(18, size.width / 28))
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: UIColor.black
-            ]
-            for (i, candidate) in candidates.enumerated() {
-                let box = CGRect(x: candidate.box.minX * size.width,
-                                 y: candidate.box.minY * size.height,
-                                 width: candidate.box.width * size.width,
-                                 height: candidate.box.height * size.height)
-                UIColor.yellow.setStroke()
-                let outline = UIBezierPath(rect: box)
-                outline.lineWidth = lineWidth
-                outline.stroke()
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil,
+                                      width: width,
+                                      height: height,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
 
-                let text = "\(i + 1)" as NSString
-                let textSize = text.size(withAttributes: attributes)
-                let tag = CGRect(x: box.minX, y: box.minY, width: textSize.width + 10, height: textSize.height + 4)
-                UIColor.yellow.setFill()
-                UIBezierPath(rect: tag).fill()
-                text.draw(at: CGPoint(x: tag.minX + 5, y: tag.minY + 2), withAttributes: attributes)
-            }
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let yellow = CGColor(red: 1, green: 0.84, blue: 0, alpha: 1)
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, max(18, w / 28), nil)
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+        ]
+
+        for (i, candidate) in candidates.enumerated() {
+            // Candidate boxes use a top-left origin; Core Graphics uses bottom-left.
+            let box = CGRect(x: candidate.box.minX * w,
+                             y: (1 - candidate.box.maxY) * h,
+                             width: candidate.box.width * w,
+                             height: candidate.box.height * h)
+            context.setStrokeColor(yellow)
+            context.setLineWidth(max(2, w / 300))
+            context.stroke(box)
+
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: "\(i + 1)", attributes: attributes))
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+            let tag = CGRect(x: box.minX,
+                             y: box.maxY - (ascent + descent + 4),
+                             width: textWidth + 10,
+                             height: ascent + descent + 4)
+            context.setFillColor(yellow)
+            context.fill(tag)
+            context.textPosition = CGPoint(x: tag.minX + 5, y: tag.minY + 2 + descent)
+            CTLineDraw(line, context)
         }
-        return rendered.cgImage
+        return context.makeImage()
     }
 
     // MARK: - Helpers

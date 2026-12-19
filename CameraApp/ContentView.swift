@@ -53,6 +53,7 @@ struct ContentView: View {
             coach.opticsProvider = { [camera] in
                 camera.optics()
             }
+            AICoach.warmUp()
             camera.start()
             camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()

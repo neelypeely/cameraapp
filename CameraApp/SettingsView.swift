@@ -38,7 +38,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Coach")
                 } footer: {
-                    Text("Tap Scan (bottom right) and hold still for the countdown. The app picks the best subject and shows a yellow frame. Move your phone until the + in the middle of the screen lines up with the + in the yellow frame; the app taps when you hit the spot. The frame clears after you take a photo.")
+                    Text("Tap Scan (bottom right) and hold still for the countdown. The app picks the best subject and shows a yellow frame. Move your phone until the dot in the middle of the screen lines up with the + in the yellow frame and the level line turns yellow; the app taps when you hit the spot. The frame clears after you take a photo.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
