@@ -2,19 +2,41 @@ import AVFoundation
 import Photos
 import UIKit
 
-struct CameraOptics {
-    var fieldOfView: Double
-    var zoomFactor: Double
-}
-
 final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
+    let readout = LiveReadout()
 
     @Published var permissionDenied = false
     @Published var zoomOptions: [Double] = [1]
     @Published var displayZoom: Double = 1
     @Published var megapixelOptions: [Int] = []
     @Published var selectedMegapixels: Int = 48
+
+    @Published var manualExposure = false
+    @Published var iso: Float = 100
+    @Published var shutterSeconds: Double = 1.0 / 60
+    @Published var isoMin: Float = 25
+    @Published var isoMax: Float = 3200
+    @Published var shutterMin: Double = 1.0 / 8000
+    @Published var shutterMax: Double = 1.0 / 3
+    @Published var focusSupported = false
+    @Published var manualFocus = false
+    @Published var lensPosition: Float = 0.5
+    @Published var whiteBalanceSupported = false
+    @Published var manualWhiteBalance = false
+    @Published var temperature: Float = 5000
+    @Published var tint: Float = 0
+
+    private struct ManualState {
+        var exposure = false
+        var iso: Float = 100
+        var duration = 1.0 / 60
+        var focus = false
+        var lens: Float = 0.5
+        var balance = false
+        var temperature: Float = 5000
+        var tint: Float = 0
+    }
 
     private let photoOutput = AVCapturePhotoOutput()
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -33,23 +55,17 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var mainSizes: [Int: CMVideoDimensions] = [:]
     private var chosenMegapixels = 48
     private var exposureBias: Float = 0
-    private let opticsLock = NSLock()
-    private var opticsDevice: AVCaptureDevice?
+    private var manual = ManualState()
+    private var readoutTimer: DispatchSourceTimer?
 
-    // Field of view is in degrees across the camera's long side, at zoom factor 1.
-    func optics() -> CameraOptics {
-        opticsLock.lock()
-        let device = opticsDevice
-        opticsLock.unlock()
-        guard let device else { return CameraOptics(fieldOfView: 70, zoomFactor: 1) }
-        return CameraOptics(fieldOfView: Double(device.activeFormat.videoFieldOfView),
-                            zoomFactor: Double(device.videoZoomFactor))
-    }
+    private static let longestShutter = 1.0
+    private static let temperatureLimits: (low: Float, high: Float) = (2000, 10000)
+    private static let tintLimit: Float = 150
 
-    private func setOpticsDevice(_ device: AVCaptureDevice?) {
-        opticsLock.lock()
-        opticsDevice = device
-        opticsLock.unlock()
+    var shutterPosition: Double {
+        guard shutterMax > shutterMin, shutterSeconds > 0 else { return 0 }
+        let clamped = min(max(shutterSeconds, shutterMin), shutterMax)
+        return log(clamped / shutterMin) / log(shutterMax / shutterMin)
     }
 
     func start() {
@@ -141,7 +157,6 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         mainCamera = main
         activeDevice = first
         activeInput = input
-        setOpticsDevice(first)
         isConfigured = true
 
         if let virtual {
@@ -166,6 +181,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
 
         refreshForActiveDevice()
+        startReadout()
 
         let chosen = chosenMegapixels
         DispatchQueue.main.async {
@@ -191,7 +207,6 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addInput(newInput)
             activeInput = newInput
             activeDevice = target
-            setOpticsDevice(target)
         } else if let oldInput {
             session.addInput(oldInput)
         }
@@ -219,6 +234,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         }
 
         configureZoom(for: camera)
+        applyManualState()
         applyExposureBias()
     }
 
@@ -255,7 +271,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     }
 
     private func applyExposureBias() {
-        guard let device = activeDevice else { return }
+        guard let device = activeDevice, !manual.exposure else { return }
         let clamped = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
         do {
             try device.lockForConfiguration()
@@ -269,6 +285,235 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             self.exposureBias = Float(value)
             self.applyExposureBias()
         }
+    }
+
+    private func clampedDuration(_ seconds: Double, on device: AVCaptureDevice) -> CMTime {
+        let format = device.activeFormat
+        let low = format.minExposureDuration.seconds
+        let high = min(format.maxExposureDuration.seconds, Self.longestShutter)
+        let value = min(max(seconds, low), max(low, high))
+        return CMTime(seconds: value, preferredTimescale: 1_000_000_000)
+    }
+
+    private func clampedGains(_ gains: AVCaptureDevice.WhiteBalanceGains,
+                              on device: AVCaptureDevice) -> AVCaptureDevice.WhiteBalanceGains {
+        var result = gains
+        let limit = device.maxWhiteBalanceGain
+        result.redGain = min(max(result.redGain, 1), limit)
+        result.greenGain = min(max(result.greenGain, 1), limit)
+        result.blueGain = min(max(result.blueGain, 1), limit)
+        return result
+    }
+
+    private func applyManualState() {
+        guard let device = activeDevice else { return }
+        let format = device.activeFormat
+
+        let isoLow = format.minISO
+        let isoHigh = max(format.maxISO, isoLow + 1)
+        let shutterLow = format.minExposureDuration.seconds
+        let shutterHigh = max(min(format.maxExposureDuration.seconds, Self.longestShutter), shutterLow * 2)
+        let canFocus = device.isLockingFocusWithCustomLensPositionSupported
+        let canBalance = device.isLockingWhiteBalanceWithCustomDeviceGainsSupported
+
+        if !canFocus { manual.focus = false }
+        if !canBalance { manual.balance = false }
+
+        if manual.exposure { applyCustomExposure() }
+        if manual.focus { applyLensPosition() }
+        if manual.balance { applyWhiteBalance() }
+
+        let focusOn = manual.focus
+        let balanceOn = manual.balance
+
+        DispatchQueue.main.async {
+            self.isoMin = isoLow
+            self.isoMax = isoHigh
+            self.shutterMin = shutterLow
+            self.shutterMax = shutterHigh
+            self.iso = min(max(self.iso, isoLow), isoHigh)
+            self.shutterSeconds = min(max(self.shutterSeconds, shutterLow), shutterHigh)
+            self.focusSupported = canFocus
+            self.whiteBalanceSupported = canBalance
+            self.manualFocus = focusOn
+            self.manualWhiteBalance = balanceOn
+        }
+    }
+
+    private func applyCustomExposure() {
+        guard let device = activeDevice, device.isExposureModeSupported(.custom) else { return }
+        let format = device.activeFormat
+        let isoValue = min(max(manual.iso, format.minISO), format.maxISO)
+        let duration = clampedDuration(manual.duration, on: device)
+        do {
+            try device.lockForConfiguration()
+            device.setExposureModeCustom(duration: duration, iso: isoValue, completionHandler: nil)
+            device.unlockForConfiguration()
+        } catch {}
+    }
+
+    func setManualExposure(_ on: Bool) {
+        manualExposure = on
+        sessionQueue.async {
+            guard let device = self.activeDevice else { return }
+            self.manual.exposure = on
+            if on {
+                let format = device.activeFormat
+                let startISO = min(max(device.iso, format.minISO), format.maxISO)
+                let startDuration = self.clampedDuration(device.exposureDuration.seconds, on: device)
+                self.manual.iso = startISO
+                self.manual.duration = startDuration.seconds
+                DispatchQueue.main.async {
+                    self.iso = startISO
+                    self.shutterSeconds = startDuration.seconds
+                }
+                self.applyCustomExposure()
+            } else {
+                do {
+                    try device.lockForConfiguration()
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                    device.unlockForConfiguration()
+                } catch {}
+                self.applyExposureBias()
+            }
+        }
+    }
+
+    func setISO(_ value: Float) {
+        iso = value
+        sessionQueue.async {
+            self.manual.iso = value
+            if self.manual.exposure { self.applyCustomExposure() }
+        }
+    }
+
+    func setShutterPosition(_ position: Double) {
+        guard shutterMax > shutterMin else { return }
+        let fraction = min(max(position, 0), 1)
+        let seconds = shutterMin * pow(shutterMax / shutterMin, fraction)
+        shutterSeconds = seconds
+        sessionQueue.async {
+            self.manual.duration = seconds
+            if self.manual.exposure { self.applyCustomExposure() }
+        }
+    }
+
+    private func applyLensPosition() {
+        guard let device = activeDevice else { return }
+        do {
+            try device.lockForConfiguration()
+            device.setFocusModeLocked(lensPosition: manual.lens, completionHandler: nil)
+            device.unlockForConfiguration()
+        } catch {}
+    }
+
+    func setManualFocus(_ on: Bool) {
+        manualFocus = on
+        sessionQueue.async {
+            guard let device = self.activeDevice,
+                  device.isLockingFocusWithCustomLensPositionSupported else { return }
+            self.manual.focus = on
+            if on {
+                let start = min(max(device.lensPosition, 0), 1)
+                self.manual.lens = start
+                DispatchQueue.main.async { self.lensPosition = start }
+                self.applyLensPosition()
+            } else {
+                do {
+                    try device.lockForConfiguration()
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    device.unlockForConfiguration()
+                } catch {}
+            }
+        }
+    }
+
+    func setLensPosition(_ value: Float) {
+        let clamped = min(max(value, 0), 1)
+        lensPosition = clamped
+        sessionQueue.async {
+            self.manual.lens = clamped
+            if self.manual.focus { self.applyLensPosition() }
+        }
+    }
+
+    private func applyWhiteBalance() {
+        guard let device = activeDevice,
+              device.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+        let values = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: manual.temperature,
+                                                                          tint: manual.tint)
+        let gains = clampedGains(device.deviceWhiteBalanceGains(for: values), on: device)
+        do {
+            try device.lockForConfiguration()
+            device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+            device.unlockForConfiguration()
+        } catch {}
+    }
+
+    func setManualWhiteBalance(_ on: Bool) {
+        manualWhiteBalance = on
+        sessionQueue.async {
+            guard let device = self.activeDevice,
+                  device.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+            self.manual.balance = on
+            if on {
+                let gains = self.clampedGains(device.deviceWhiteBalanceGains, on: device)
+                let values = device.temperatureAndTintValues(for: gains)
+                let startTemperature = min(max(values.temperature, Self.temperatureLimits.low),
+                                           Self.temperatureLimits.high)
+                let startTint = min(max(values.tint, -Self.tintLimit), Self.tintLimit)
+                self.manual.temperature = startTemperature
+                self.manual.tint = startTint
+                DispatchQueue.main.async {
+                    self.temperature = startTemperature
+                    self.tint = startTint
+                }
+                self.applyWhiteBalance()
+            } else {
+                do {
+                    try device.lockForConfiguration()
+                    if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                        device.whiteBalanceMode = .continuousAutoWhiteBalance
+                    }
+                    device.unlockForConfiguration()
+                } catch {}
+            }
+        }
+    }
+
+    func setWhiteBalance(temperature newTemperature: Float, tint newTint: Float) {
+        let clampedTemperature = min(max(newTemperature, Self.temperatureLimits.low), Self.temperatureLimits.high)
+        let clampedTint = min(max(newTint, -Self.tintLimit), Self.tintLimit)
+        temperature = clampedTemperature
+        tint = clampedTint
+        sessionQueue.async {
+            self.manual.temperature = clampedTemperature
+            self.manual.tint = clampedTint
+            if self.manual.balance { self.applyWhiteBalance() }
+        }
+    }
+
+    private func startReadout() {
+        guard readoutTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            guard let self, let device = self.activeDevice else { return }
+            let isoNow = Int(device.iso.rounded())
+            let secondsNow = device.exposureDuration.seconds
+            let focusingNow = device.isAdjustingFocus
+            DispatchQueue.main.async {
+                if self.readout.iso != isoNow { self.readout.iso = isoNow }
+                if self.readout.shutterSeconds != secondsNow { self.readout.shutterSeconds = secondsNow }
+                if self.readout.isFocusing != focusingNow { self.readout.isFocusing = focusingNow }
+            }
+        }
+        timer.resume()
+        readoutTimer = timer
     }
 
     func setZoom(_ requested: Double, animated: Bool = true) {

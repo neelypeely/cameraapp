@@ -3,17 +3,19 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var camera = CameraService()
     @StateObject private var library = PhotoLibrary()
-    @StateObject private var coach = ScanCoach()
+    @StateObject private var coach = LiveCoach()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("liveGuidance") private var liveGuidance = true
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = true
+    @AppStorage("showReadout") private var showReadout = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
     @AppStorage("tallPreview") private var tallPreview = true
     @State private var showViewer = false
     @State private var showSettings = false
     @State private var showLab = false
+    @State private var showManual = false
     @State private var openLabAfterSettings = false
     @State private var flash = false
     @State private var pinchStartZoom: Double?
@@ -50,10 +52,6 @@ struct ContentView: View {
             camera.onFrame = { [coach] buffer in
                 coach.process(buffer)
             }
-            coach.opticsProvider = { [camera] in
-                camera.optics()
-            }
-            AICoach.warmUp()
             camera.start()
             camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()
@@ -94,6 +92,14 @@ struct ContentView: View {
         liveGuidance && !menuOpen && !camera.permissionDenied && scenePhase == .active
     }
 
+    private var anyManualActive: Bool {
+        camera.manualExposure || camera.manualFocus || camera.manualWhiteBalance
+    }
+
+    private var showsBiasBadge: Bool {
+        abs(exposureBias) > 0.05 && !camera.manualExposure
+    }
+
     private let topBarHeight: CGFloat = 44
     private let minBottomHeight: CGFloat = 112
 
@@ -121,16 +127,19 @@ struct ContentView: View {
             megapixelPicker
 
             HStack {
-                if abs(exposureBias) > 0.05 {
+                if showsBiasBadge {
                     exposureBadge.transition(.opacity)
                 }
                 Spacer()
-                settingsButton
+                if showReadout {
+                    ReadoutPill(readout: camera.readout).transition(.opacity)
+                }
             }
             .padding(.horizontal, 16)
         }
         .frame(height: topBarHeight)
-        .animation(.easeInOut(duration: 0.25), value: abs(exposureBias) > 0.05)
+        .animation(.easeInOut(duration: 0.25), value: showsBiasBadge)
+        .animation(.easeInOut(duration: 0.25), value: showReadout)
     }
 
     private var previewArea: some View {
@@ -142,11 +151,7 @@ struct ContentView: View {
                 if showLevel && !menuOpen && !liveGuidance { LevelOverlay().transition(.opacity) }
             }
             .overlay {
-                if liveGuidance && !menuOpen {
-                    GuidanceOverlay(ghost: coach.ghost, onSize: { [coach] size in
-                        coach.setViewSize(size)
-                    })
-                }
+                if liveGuidance && !menuOpen { GuidanceOverlay(coach: coach) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(
@@ -162,8 +167,22 @@ struct ContentView: View {
             .overlay(alignment: .bottom) {
                 zoomPicker.padding(.bottom, 14)
             }
+            .overlay(alignment: .bottomTrailing) {
+                manualButton
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 14)
+            }
+            .overlay(alignment: .bottom) {
+                if showManual {
+                    ManualControlsView(camera: camera)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 68)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .animation(.easeInOut(duration: 0.25), value: showGrid)
             .animation(.easeInOut(duration: 0.25), value: showLevel)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showManual)
             .gesture(
                 MagnifyGesture()
                     .onChanged { value in
@@ -176,6 +195,20 @@ struct ContentView: View {
                         camera.snapZoomToNearestStop()
                     }
             )
+    }
+
+    private var manualButton: some View {
+        Button {
+            showManual.toggle()
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(showManual || anyManualActive ? Color.yellow : Color.white)
+                .frame(width: 38, height: 38)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var exposureBadge: some View {
@@ -197,9 +230,6 @@ struct ContentView: View {
             ForEach(camera.megapixelOptions, id: \.self) { value in
                 let selected = camera.selectedMegapixels == value
                 Button {
-                    if value != camera.selectedMegapixels {
-                        coach.clearTarget()
-                    }
                     camera.setMegapixels(value)
                 } label: {
                     Text("\(value)MP")
@@ -252,7 +282,7 @@ struct ContentView: View {
             Spacer()
             shutterButton
             Spacer()
-            scanButton
+            settingsButton
         }
         .padding(.horizontal, 36)
     }
@@ -279,49 +309,11 @@ struct ContentView: View {
         }
     }
 
-    private var scanButton: some View {
-        let enabled = guidanceActive
-        return Button {
-            if haptics {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            coach.scanTapped()
-        } label: {
-            ZStack {
-                switch coach.phase {
-                case .countingDown(let seconds):
-                    Text("\(seconds)")
-                        .font(.system(size: 20, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.yellow)
-                case .thinking:
-                    ProgressView()
-                        .tint(Color.yellow)
-                case .guiding:
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.yellow)
-                case .idle:
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.white)
-                }
-            }
-            .frame(width: 48, height: 48)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-        .accessibilityLabel("Scan")
-    }
-
     private var settingsButton: some View {
         Image(systemName: "gearshape")
-            .font(.system(size: 16, weight: .medium))
+            .font(.system(size: 18, weight: .medium))
             .foregroundStyle(Color.white)
-            .frame(width: 36, height: 36)
+            .frame(width: 48, height: 48)
             .glassEffect(.regular.interactive(), in: Circle())
             .contentShape(Circle())
             .onTapGesture {
@@ -353,6 +345,5 @@ struct ContentView: View {
             withAnimation(.easeIn(duration: 0.2)) { flash = false }
         }
         camera.capturePhoto()
-        coach.clearTarget()
     }
 }

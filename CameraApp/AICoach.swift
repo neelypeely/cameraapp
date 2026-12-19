@@ -2,23 +2,8 @@ import SwiftUI
 import FoundationModels
 import UIKit
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case onDevice
-    case cloud
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .onDevice: return "On-device"
-        case .cloud: return "Apple cloud"
-        }
-    }
-}
-
 enum Contestant: String, CaseIterable, Identifiable {
     case rules
-    case cloud
     case onDevice
 
     var id: String { rawValue }
@@ -27,22 +12,6 @@ enum Contestant: String, CaseIterable, Identifiable {
         switch self {
         case .rules: return "Rules (no AI)"
         case .onDevice: return "On-device model"
-        case .cloud: return "Apple cloud model"
-        }
-    }
-
-    init(_ provider: AIProvider) {
-        switch provider {
-        case .onDevice: self = .onDevice
-        case .cloud: self = .cloud
-        }
-    }
-
-    var provider: AIProvider? {
-        switch self {
-        case .rules: return nil
-        case .onDevice: return .onDevice
-        case .cloud: return .cloud
         }
     }
 }
@@ -261,7 +230,6 @@ struct ScenePick {
 }
 
 enum PickSource: String {
-    case cloud = "Apple cloud"
     case onDevice = "On-device"
     case vision = "Vision"
 }
@@ -304,51 +272,8 @@ struct LabResult {
     var session: LanguageModelSession?
 }
 
-enum CloudQuotaState {
-    case unavailable
-    case ok
-    case approaching
-    case reached
-
-    var label: String {
-        switch self {
-        case .unavailable: return "Cloud model not available"
-        case .ok: return "Plenty of cloud requests left today"
-        case .approaching: return "Getting close to today's cloud limit"
-        case .reached: return "Today's cloud limit is used up. It resets around midnight."
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .unavailable: return "icloud.slash"
-        case .ok: return "checkmark.icloud"
-        case .approaching: return "exclamationmark.icloud"
-        case .reached: return "xmark.icloud"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .unavailable: return Color.white.opacity(0.5)
-        case .ok: return Color.green
-        case .approaching: return Color.orange
-        case .reached: return Color.red
-        }
-    }
-}
-
 enum AICoach {
     static let instructionsKey = "aiInstructionsV2"
-    static let providerKey = "aiModel"
-    static let defaultProvider = AIProvider.cloud
-
-    // Apple's cloud model must only be created and read on the main thread.
-    @MainActor static let cloudModel = PrivateCloudComputeLanguageModel()
-
-    @MainActor static func warmUp() {
-        _ = cloudModel
-    }
 
     static let defaultInstructions = """
     You are a friendly, expert photography coach. You are shown one photo. Give exactly one change that would most improve its framing.
@@ -367,34 +292,9 @@ enum AICoach {
     Keep the reason to one short sentence.
     """
 
-    @MainActor static func unavailableReason(for provider: AIProvider) -> String? {
-        switch provider {
-        case .onDevice:
-            if case .available = SystemLanguageModel.default.availability { return nil }
-            return "The on-device model isn't available. Check that Apple Intelligence is turned on in Settings."
-        case .cloud:
-            if cloudModel.quotaUsage.isLimitReached {
-                return CloudQuotaState.reached.label
-            }
-            if case .available = cloudModel.availability { return nil }
-            return "Apple's cloud model isn't available right now. Check your internet connection and that Apple Intelligence is on."
-        }
-    }
-
-    @MainActor static func cloudQuota() -> CloudQuotaState {
-        let usage = cloudModel.quotaUsage
-        if usage.isLimitReached { return .reached }
-        if case .belowLimit(let info) = usage.status, info.isApproachingLimit { return .approaching }
-        if case .available = cloudModel.availability { return .ok }
-        return .unavailable
-    }
-
-    @MainActor static var canRaiseCloudLimit: Bool {
-        cloudModel.quotaUsage.limitIncreaseSuggestion != nil
-    }
-
-    @MainActor static func showCloudLimitOptions() {
-        cloudModel.quotaUsage.limitIncreaseSuggestion?.show()
+    @MainActor static func unavailableReason() -> String? {
+        if case .available = SystemLanguageModel.default.availability { return nil }
+        return "The on-device model isn't available. Check that Apple Intelligence is turned on in Settings."
     }
 
     static func prepare(_ image: UIImage, maxSide: CGFloat = 1024) -> CGImage? {
@@ -419,23 +319,15 @@ enum AICoach {
         return text
     }
 
-    @MainActor static func run(image: CGImage, facts: SceneFacts?, provider: AIProvider, instructions: String) async -> LabResult {
+    @MainActor static func run(image: CGImage, facts: SceneFacts?, instructions: String) async -> LabResult {
         let start = Date()
 
-        if let reason = unavailableReason(for: provider) {
+        if let reason = unavailableReason() {
             return LabResult(answer: nil, error: reason, seconds: 0)
         }
 
         let text = prompt(with: facts)
-
-        let session: LanguageModelSession
-        switch provider {
-        case .onDevice:
-            session = LanguageModelSession(instructions: instructions)
-        case .cloud:
-            session = LanguageModelSession(model: cloudModel,
-                                           instructions: instructions)
-        }
+        let session = LanguageModelSession(instructions: instructions)
 
         do {
             let response = try await session.respond(
@@ -451,17 +343,12 @@ enum AICoach {
                              seconds: Date().timeIntervalSince(start),
                              session: session)
         } catch {
-            let message = cloudModel.quotaUsage.isLimitReached && provider == .cloud
-                ? CloudQuotaState.reached.label
-                : error.localizedDescription
             return LabResult(answer: nil,
-                             error: message,
+                             error: error.localizedDescription,
                              seconds: Date().timeIntervalSince(start),
                              session: session)
         }
     }
-
-    // MARK: - Scan: choosing a subject and a frame
 
     static let sceneInstructions = """
     You are an expert photographer helping someone aim their camera. You see one photo with numbered yellow boxes around possible subjects.
@@ -499,66 +386,68 @@ enum AICoach {
                                        note: nil)
         guard useAI else { return fallback }
 
-        let preferred = AIProvider(rawValue: UserDefaults.standard.string(forKey: providerKey) ?? "") ?? defaultProvider
-        let order: [AIProvider] = preferred == .cloud ? [.cloud, .onDevice] : [.onDevice]
-
         guard let labeled = ScenePlanner.labeledImage(image, candidates: plan.candidates) else {
             fallback.note = "Couldn't prepare the photo for the AI"
             return fallback
         }
-        let text = scenePrompt(plan)
-        let deadline = start.addingTimeInterval(timeout)
-        var notes: [String] = []
 
-        for provider in order {
-            if let reason = await unavailableReason(for: provider) {
-                notes.append("\(provider.title): \(reason)")
-                continue
-            }
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0.3 else {
-                notes.append("Out of time")
-                break
-            }
-            guard await claimModel() else {
-                notes.append("The last AI request is still running")
-                break
-            }
-            let answer = await withTimeout(remaining, { await AICoach.askModel(provider, image: labeled, text: text) })
-            guard case .finished(let finished) = answer else {
-                notes.append("\(provider.title) didn't answer in time")
-                break
-            }
-            guard let pick = finished else {
-                notes.append("\(provider.title) couldn't answer")
-                continue
-            }
-            let index = pick.subject.index
-            guard plan.candidates.indices.contains(index) else {
-                notes.append("\(provider.title) picked a number that isn't on the photo")
-                continue
-            }
-
-            var chosen = ScenePlanner.crop(for: index, in: plan.candidates, style: pick.framing.style, size: pick.size.size)
-            if let crop = chosen, crop.score < -0.8 {
-                chosen = ScenePlanner.bestCrop(for: index, in: plan.candidates)
-            }
-            guard let crop = chosen else { continue }
-
-            return ScenePickResult(crop: crop,
-                                   label: label(for: crop, in: plan),
-                                   source: provider == .cloud ? .cloud : .onDevice,
-                                   reason: pick.reason,
-                                   seconds: Date().timeIntervalSince(start),
-                                   note: notes.isEmpty ? nil : notes.joined(separator: " · "))
+        if let reason = await unavailableReason() {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = reason
+            return fallback
         }
 
-        fallback.seconds = Date().timeIntervalSince(start)
-        fallback.note = notes.isEmpty ? nil : notes.joined(separator: " · ")
-        return fallback
+        let remaining = timeout - Date().timeIntervalSince(start)
+        guard remaining > 0.3 else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = "Out of time"
+            return fallback
+        }
+
+        guard await claimModel() else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = "The last AI request is still running"
+            return fallback
+        }
+
+        let text = scenePrompt(plan)
+        let answer = await withTimeout(remaining, { await AICoach.askModel(image: labeled, text: text) })
+
+        guard case .finished(let finished) = answer else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = "The on-device model didn't answer in time"
+            return fallback
+        }
+        guard let pick = finished else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = "The on-device model couldn't answer"
+            return fallback
+        }
+
+        let index = pick.subject.index
+        guard plan.candidates.indices.contains(index) else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            fallback.note = "The on-device model picked a number that isn't on the photo"
+            return fallback
+        }
+
+        var chosen = ScenePlanner.crop(for: index, in: plan.candidates, style: pick.framing.style, size: pick.size.size)
+        if let crop = chosen, crop.score < -0.8 {
+            chosen = ScenePlanner.bestCrop(for: index, in: plan.candidates)
+        }
+        guard let crop = chosen else {
+            fallback.seconds = Date().timeIntervalSince(start)
+            return fallback
+        }
+
+        return ScenePickResult(crop: crop,
+                               label: label(for: crop, in: plan),
+                               source: .onDevice,
+                               reason: pick.reason,
+                               seconds: Date().timeIntervalSince(start),
+                               note: nil)
     }
 
-    // True while a Scan request is still running, including one we stopped waiting for.
     @MainActor private static var modelBusy = false
 
     @MainActor private static func claimModel() -> Bool {
@@ -567,17 +456,9 @@ enum AICoach {
         return true
     }
 
-    // Call only after claimModel() returned true.
-    @MainActor private static func askModel(_ provider: AIProvider, image: CGImage, text: String) async -> ScenePick? {
+    @MainActor private static func askModel(image: CGImage, text: String) async -> ScenePick? {
         defer { modelBusy = false }
-        let session: LanguageModelSession
-        switch provider {
-        case .onDevice:
-            session = LanguageModelSession(instructions: sceneInstructions)
-        case .cloud:
-            session = LanguageModelSession(model: cloudModel,
-                                           instructions: sceneInstructions)
-        }
+        let session = LanguageModelSession(instructions: sceneInstructions)
 
         do {
             let response = try await session.respond(
@@ -593,8 +474,6 @@ enum AICoach {
         }
     }
 
-    // The work is never cancelled: FoundationModels crashes if a cloud request is cancelled
-    // mid-flight, so a late request is left to finish in the background and its answer is ignored.
     private static func withTimeout<T>(_ seconds: Double, _ work: @escaping () async -> T?) async -> Timed<T> {
         await withCheckedContinuation { (continuation: CheckedContinuation<Timed<T>, Never>) in
             let once = ResumeOnce<Timed<T>>(continuation)

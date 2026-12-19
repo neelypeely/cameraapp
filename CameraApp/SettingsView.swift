@@ -3,11 +3,11 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("showGrid") private var showGrid = false
     @AppStorage("showLevel") private var showLevel = true
+    @AppStorage("showReadout") private var showReadout = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
     @AppStorage("liveGuidance") private var liveGuidance = true
-    @AppStorage(ScanCoach.hapticsKey) private var guidanceHaptics = true
-    @AppStorage(AICoach.providerKey) private var aiProvider = AICoach.defaultProvider.rawValue
+    @AppStorage(LiveCoach.hapticsKey) private var guidanceHaptics = true
     @AppStorage("tallPreview") private var tallPreview = true
     @Environment(\.dismiss) private var dismiss
 
@@ -21,30 +21,24 @@ struct SettingsView: View {
         String(format: "%+.1f EV", exposureBias)
     }
 
-    private var aiCaption: String {
-        if aiProvider == AIProvider.cloud.rawValue {
-            return "Photos are sent to Apple's Private Cloud Compute for stronger answers."
-        }
-        return "Everything stays on your iPhone."
-    }
-
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Scan guidance", isOn: $liveGuidance)
+                    Toggle("Live guidance", isOn: $liveGuidance)
                     Toggle("Guidance haptics", isOn: $guidanceHaptics)
                         .disabled(!liveGuidance)
                 } header: {
                     Text("Coach")
                 } footer: {
-                    Text("Tap Scan (bottom right) and hold still for the countdown. The app picks the best subject and shows a yellow frame. Move your phone until the dot in the middle of the screen lines up with the + in the yellow frame and the level line turns yellow; the app taps when you hit the spot. The frame clears after you take a photo.")
+                    Text("Move your phone until the + at the center of the screen lines up with the + in the ghost frame. The ghost frame tilts to show how to level the horizon, and the app taps when you hit the spot.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
                 Section("Guides") {
                     Toggle("Grid", isOn: $showGrid)
                     Toggle("Level", isOn: $showLevel)
+                    Toggle("Live readout", isOn: $showReadout)
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
@@ -59,7 +53,7 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
-                Section("Capture") {
+                Section {
                     Toggle("Haptics", isOn: $haptics)
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -80,19 +74,14 @@ struct SettingsView: View {
                             exposureBias = 0
                         }
                     }
+                } header: {
+                    Text("Capture")
+                } footer: {
+                    Text("The exposure slider only applies in Auto. In Manual, use the ISO and shutter speed controls on the camera screen.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
                 Section {
-                    Picker("AI model", selection: $aiProvider) {
-                        ForEach(AIProvider.allCases) { option in
-                            Text(option.title).tag(option.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    CloudQuotaRow()
-
                     Button {
                         onOpenLab()
                     } label: {
@@ -108,7 +97,7 @@ struct SettingsView: View {
                 } header: {
                     Text("AI")
                 } footer: {
-                    Text(aiCaption)
+                    Text("Everything stays on your iPhone.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
             }

@@ -3,7 +3,6 @@ import PhotosUI
 
 struct AILabView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(AICoach.providerKey) private var providerRaw = AICoach.defaultProvider.rawValue
     @AppStorage("aiLabStep") private var labStep = ""
     @AppStorage(AICoach.instructionsKey) private var instructions = AICoach.defaultInstructions
     @AppStorage("aiSendFacts") private var sendFacts = true
@@ -18,7 +17,6 @@ struct AILabView: View {
     @State private var results: [Contestant: LabResult] = [:]
     @State private var running: Set<Contestant> = []
     @State private var crashNote: String?
-    @State private var quotaRefresh = 0
 
     @AppStorage(ScanTuning.useAIKey) private var scanUseAI = true
     @AppStorage(ScanTuning.invertMotionKey) private var scanInvert = false
@@ -30,17 +28,6 @@ struct AILabView: View {
     @State private var scanResult: ScenePickResult?
     @State private var scanError: String?
     @State private var scanRunning = false
-
-    private var provider: Binding<AIProvider> {
-        Binding(
-            get: { AIProvider(rawValue: providerRaw) ?? AICoach.defaultProvider },
-            set: { providerRaw = $0.rawValue }
-        )
-    }
-
-    private var currentProvider: AIProvider {
-        AIProvider(rawValue: providerRaw) ?? AICoach.defaultProvider
-    }
 
     private var canRun: Bool {
         prepared != nil && facts != nil && running.isEmpty
@@ -61,7 +48,7 @@ struct AILabView: View {
                         Text("AI Lab")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(Color.white)
-                        Text("Pick a photo. Rules, the on-device model and the cloud model each suggest one move.")
+                        Text("Pick a photo. Rules and the on-device model each suggest one move.")
                             .font(.system(size: 14))
                             .foregroundStyle(Color.white.opacity(0.6))
                     }
@@ -193,17 +180,7 @@ struct AILabView: View {
 
     private var optionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("Model")
-            Picker("Model", selection: provider) {
-                ForEach(AIProvider.allCases) { option in
-                    Text(option.title).tag(option)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            CloudQuotaRow(refreshID: quotaRefresh)
-                .padding(.vertical, 2)
-
+            sectionLabel("Options")
             Toggle("Give models Vision's measurements", isOn: $sendFacts)
                 .font(.system(size: 15))
                 .tint(Color.yellow)
@@ -240,10 +217,7 @@ struct AILabView: View {
 
     private var runButtons: some View {
         HStack(spacing: 12) {
-            actionButton(title: "Run \(currentProvider.title)", filled: true) {
-                run([.rules, Contestant(currentProvider)])
-            }
-            actionButton(title: "Compare all", filled: false) {
+            actionButton(title: "Run both", filled: true) {
                 run(Contestant.allCases)
             }
         }
@@ -411,7 +385,6 @@ struct AILabView: View {
             }
             scanRunning = false
             labStep = ""
-            quotaRefresh += 1
         }
     }
 
@@ -481,11 +454,10 @@ struct AILabView: View {
             for contestant in contestants {
                 running.insert(contestant)
                 let result: LabResult
-                if let provider = contestant.provider {
+                if contestant == .onDevice {
                     labStep = contestant.title
                     result = await AICoach.run(image: prepared,
                                                facts: factsForModel,
-                                               provider: provider,
                                                instructions: text)
                 } else {
                     let start = Date()
@@ -494,47 +466,12 @@ struct AILabView: View {
                 }
                 results[contestant] = result
                 running.remove(contestant)
-                if contestant.provider != nil {
+                if contestant == .onDevice {
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             }
             labStep = ""
-            quotaRefresh += 1
         }
-    }
-}
-
-struct CloudQuotaRow: View {
-    var refreshID = 0
-
-    @State private var state: CloudQuotaState = .unavailable
-    @State private var canRaise = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: state.symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(state.color)
-            Text(state.label)
-                .font(.system(size: 14))
-                .foregroundStyle(Color.white.opacity(0.85))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if canRaise && state != .ok {
-                Button("Get more") {
-                    AICoach.showCloudLimitOptions()
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.yellow)
-            }
-        }
-        .onAppear(perform: refresh)
-        .onChange(of: refreshID) { _, _ in refresh() }
-    }
-
-    private func refresh() {
-        state = AICoach.cloudQuota()
-        canRaise = AICoach.canRaiseCloudLimit
     }
 }
 
