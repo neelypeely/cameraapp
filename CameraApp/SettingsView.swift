@@ -6,8 +6,8 @@ struct SettingsView: View {
     @AppStorage("showReadout") private var showReadout = true
     @AppStorage("shutterHaptics") private var haptics = true
     @AppStorage("exposureBias") private var exposureBias = 0.0
-    @AppStorage("liveGuidance") private var liveGuidance = true
-    @AppStorage(LiveCoach.hapticsKey) private var guidanceHaptics = true
+    @AppStorage("liveGuidance") private var scanGuidance = true
+    @AppStorage(ScanCoach.hapticsKey) private var guidanceHaptics = true
     @AppStorage("tallPreview") private var tallPreview = true
     @Environment(\.dismiss) private var dismiss
 
@@ -25,13 +25,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Live guidance", isOn: $liveGuidance)
+                    Toggle("Scan guidance", isOn: $scanGuidance)
                     Toggle("Guidance haptics", isOn: $guidanceHaptics)
-                        .disabled(!liveGuidance)
+                        .disabled(!scanGuidance)
                 } header: {
-                    Text("Coach")
+                    Text("Scan guidance")
                 } footer: {
-                    Text("Move your phone until the + at the center of the screen lines up with the + in the ghost frame. The ghost frame tilts to show how to level the horizon, and the app taps when you hit the spot.")
+                    Text("Tap Scan to choose a subject, then move your phone until the center mark lines up with the yellow frame. The horizon guide helps you level the shot, and the app taps when you reach the target.")
                 }
                 .listRowBackground(Color.white.opacity(0.08))
 
