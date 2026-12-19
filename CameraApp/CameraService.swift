@@ -58,6 +58,9 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
     private var manual = ManualState()
     private var readoutTimer: DispatchSourceTimer?
 
+    private let opticsLock = NSLock()
+    private var opticsDevice: AVCaptureDevice?
+
     private static let longestShutter = 1.0
     private static let temperatureLimits: (low: Float, high: Float) = (2000, 10000)
     private static let tintLimit: Float = 150
@@ -66,6 +69,21 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         guard shutterMax > shutterMin, shutterSeconds > 0 else { return 0 }
         let clamped = min(max(shutterSeconds, shutterMin), shutterMax)
         return log(clamped / shutterMin) / log(shutterMax / shutterMin)
+    }
+
+    var currentOptics: CameraOptics {
+        opticsLock.lock()
+        let device = opticsDevice
+        opticsLock.unlock()
+        guard let device else { return .fallback }
+        return CameraOptics(fieldOfView: Double(device.activeFormat.videoFieldOfView),
+                            zoomFactor: Double(device.videoZoomFactor))
+    }
+
+    private func publishDevice(_ device: AVCaptureDevice?) {
+        opticsLock.lock()
+        opticsDevice = device
+        opticsLock.unlock()
     }
 
     func start() {
@@ -156,6 +174,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
         virtualCamera = virtual
         mainCamera = main
         activeDevice = first
+        publishDevice(first)
         activeInput = input
         isConfigured = true
 
@@ -207,6 +226,7 @@ final class CameraService: NSObject, ObservableObject, AVCapturePhotoCaptureDele
             session.addInput(newInput)
             activeInput = newInput
             activeDevice = target
+            publishDevice(target)
         } else if let oldInput {
             session.addInput(oldInput)
         }

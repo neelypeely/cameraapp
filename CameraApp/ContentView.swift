@@ -52,6 +52,9 @@ struct ContentView: View {
             camera.onFrame = { [scanCoach] buffer in
                 scanCoach.process(buffer)
             }
+            scanCoach.opticsProvider = { [weak camera] in
+                camera?.currentOptics ?? .fallback
+            }
             camera.start()
             camera.setExposureBias(exposureBias)
             library.requestAccessAndLoad()
